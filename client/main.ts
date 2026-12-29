@@ -3,8 +3,12 @@ import '@fontsource/baloo-da-2/latin-700.css';
 import '@fontsource/hind-siliguri/latin-400.css';
 import '@fontsource/hind-siliguri/latin-500.css';
 import '@fontsource/hind-siliguri/latin-600.css';
+// Fetched by the browser only when Bangla text is on the page.
+import '@fontsource/hind-siliguri/bengali-400.css';
+import '@fontsource/hind-siliguri/bengali-600.css';
 import './style.css';
 import { spotOf } from './board.ts';
+import { Chat } from './chat.ts';
 import { PIPS } from './textures.ts';
 import { CODE_ALPHABET, CODE_LENGTH, TURN_MS, type ErrorCode, type ServerMessage } from '../shared/protocol.ts';
 import { capturedAt, destination, HOME, legalMoves, newGame, other, YARD, type Game, type GameEvent, type Seat } from '../shared/rules.ts';
@@ -28,6 +32,7 @@ const ERRORS: Record<ErrorCode, string> = {
   full: 'That room already has a match going. Ask your friend for a new code.',
   gone: 'That room has closed.',
   busy: 'The server is full right now. Try again in a few minutes.',
+  slow: 'Too many messages. Wait a few seconds.',
 };
 
 let table: Table;
@@ -38,6 +43,10 @@ try {
   throw err;
 }
 const net = new Net();
+const chat = new Chat({
+  send: (text) => net.send({ t: 'chat', text }),
+  resized: () => fit(),
+});
 
 let mySeat: Seat = 0;
 let roomCode = '';
@@ -60,6 +69,7 @@ type Screen = 'home' | 'waiting' | 'game';
 function show(screen: Screen): void {
   document.body.dataset.screen = screen;
   if (screen !== 'game') {
+    chat.close();
     result.close();
     confirmBox.close();
     table.highlight([], false);
@@ -78,9 +88,15 @@ function fit(): void {
   const screen = document.body.dataset.screen as Screen;
   const portrait = innerHeight > innerWidth;
   if (screen === 'game') {
-    if (portrait) return table.setInsets({ top: isHost ? 124 : 92, bottom: controlOn() ? 192 : 132, left: 6, right: 6 });
+    if (chat.typing) return; // the board stays put until the keyboard is gone
+    const box = chat.box();
+    if (portrait) {
+      const bottom = box ? innerHeight - box.top + 8 : controlOn() ? 192 : 132;
+      return table.setInsets({ top: 124, bottom, left: 6, right: 6 });
+    }
     const side = innerHeight <= 480 ? 190 : 270;
-    return table.setInsets({ top: 14, bottom: 14, left: side, right: side });
+    const left = box && box.left < innerWidth / 2 ? box.right + 10 : side;
+    return table.setInsets({ top: 14, bottom: 14, left, right: side });
   }
   const panel = $(screen).getBoundingClientRect();
   if (innerWidth <= 860 || portrait) {
@@ -112,6 +128,7 @@ function toHome(message = ''): void {
   latest = null;
   session.clear();
   isHost = false;
+  chat.reset();
   mountControl();
   setControl(false);
   if (!invite) history.replaceState(null, '', '/');
@@ -249,6 +266,7 @@ function drawPlates(update: Update): void {
     }
   }
   rollButton.dataset.seat = String(mySeat);
+  chat.setFriend(update.players[other(mySeat)]?.name ?? null);
 }
 const arrived = new WeakMap<Update, number>();
 
@@ -284,9 +302,10 @@ function showResult({ game, players }: Update): void {
     : foe.ready ? `${foe.name} wants to play again.`
     : won ? 'All four pawns are home.' : 'Better luck with the next one.';
   againButton.disabled = me.ready;
-  againButton.textContent = foe ? 'Play again' : 'Wait for a friend';
+  againButton.textContent = foe ? 'Play again' : 'Wait here';
   confirmBox.close();
-  if (!result.open) result.showModal();
+  // Not modal, so the players can still chat.
+  if (!result.open) result.show();
 }
 
 function routeOf(game: Game, pawn: number): Route {
@@ -444,6 +463,7 @@ function leave(): void {
 
 net.onStatus = (on) => {
   online = on;
+  chat.setOnline(on);
   $('link').textContent = on ? 'Online' : 'Connecting';
   $('link').classList.toggle('on', on);
   for (const id of ['create', 'join', 'resume-go']) $<HTMLButtonElement>(id).disabled = !on;
@@ -468,7 +488,12 @@ net.onMessage = (msg) => {
     if (msg.code === 'gone') {
       localStorage.removeItem('ludo-session');
       toHome(invite ? '' : ERRORS.gone);
-    } else fail(ERRORS[msg.code]);
+    } else if (msg.code === 'slow') chat.refused(ERRORS.slow);
+    else fail(ERRORS[msg.code]);
+    return;
+  }
+  if (msg.t === 'chat') {
+    chat.receive(msg.lines, mySeat, msg.history);
     return;
   }
   if (msg.t === 'joined') {
@@ -599,7 +624,6 @@ $('stay').onclick = () => confirmBox.close();
 $('leave').onclick = leave;
 $('go-home').onclick = leave;
 againButton.onclick = () => net.send({ t: 'again' });
-result.oncancel = (ev) => ev.preventDefault();
 
 addEventListener('resize', fit);
 document.addEventListener('visibilitychange', () => {

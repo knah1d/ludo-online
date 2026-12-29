@@ -53,12 +53,28 @@
   <section id="game" aria-label="Match">
     <div class="plate foe" id="foe"><span class="chip"></span><div><b class="who"></b><span class="sub"></span></div><i class="clock"></i></div>
     <div class="tools">
+      <button type="button" id="chat-open" class="tool" aria-expanded="false" aria-controls="chat">Chat<span id="unread" hidden></span></button>
       <button type="button" id="mute" class="tool"></button>
       <button type="button" id="quit" class="tool">Leave</button>
     </div>
     <p id="say" role="status"></p>
     <div class="plate me" id="me"><span class="chip"></span><div><b class="who"></b><span class="sub"></span></div><i class="clock"></i></div>
     <button type="button" id="roll">Roll</button>
+    <button type="button" id="bubble" hidden></button>
+    <aside id="chat" aria-label="Chat" hidden>
+      <header>
+        <h2>Chat</h2>
+        <button type="button" id="chat-mute" class="plain" aria-pressed="false">Mute</button>
+        <button type="button" id="chat-close" class="plain">Close</button>
+      </header>
+      <ol id="chat-log" role="log" tabindex="0" aria-label="Messages"></ol>
+      <p id="chat-note" role="status"></p>
+      <div id="quick" role="group" aria-label="Quick replies"></div>
+      <form id="chat-form">
+        <input id="chat-text" maxlength="200" autocomplete="off" enterkeyhint="send" placeholder="Message" aria-label="Message">
+        <button class="main" id="chat-send">Send</button>
+      </form>
+    </aside>
     <p id="banner" aria-hidden="true"></p>
     <div id="pawn-keys"></div>
   </section>

@@ -1,7 +1,7 @@
 import { randomInt, randomUUID } from 'node:crypto';
 import {
-  CODE_ALPHABET, CODE_LENGTH, NAME_MAX, TURN_MS,
-  type ClientMessage, type ErrorCode, type ServerMessage,
+  CHAT_KEPT, CHAT_MAX, CODE_ALPHABET, CODE_LENGTH, NAME_MAX, TURN_MS,
+  type ChatLine, type ClientMessage, type ErrorCode, type ServerMessage,
 } from '../shared/protocol.ts';
 import {
   applyMove, applyRoll, legalMoves, newGame, other,
@@ -21,6 +21,8 @@ interface Player {
   ready: boolean;
   /** Created the room. Belongs to the person, so it never passes to a later player. */
   host: boolean;
+  /** When this player's recent chat messages were sent. */
+  spoke: number[];
 }
 
 interface Room {
@@ -32,14 +34,24 @@ interface Room {
   deadline: number;
   /** When the last connected player dropped, or null while someone is here. */
   emptySince: number | null;
+  /** Only ever held in memory, and cleared when either player leaves. */
+  chat: ChatLine[];
 }
 
 const EMPTY_ROOM_MS = 10 * 60_000;
 const MAX_ROOMS = 5_000;
+const CHAT_BURST = 5;
+const CHAT_WINDOW_MS = 10_000;
 
 const cleanName = (raw: unknown): string =>
   typeof raw === 'string'
     ? [...raw.replace(/\p{C}/gu, '').replace(/\s+/g, ' ').trim()].slice(0, NAME_MAX).join('')
+    : '';
+
+/** Keeps joiners, which Bangla and emoji need, but drops control and text-direction characters. */
+const cleanChat = (raw: unknown): string =>
+  typeof raw === 'string'
+    ? [...raw.replace(/[\p{Cc}\u2028-\u202E\u2066-\u2069]+/gu, ' ').trim()].slice(0, CHAT_MAX).join('')
     : '';
 
 const cleanCode = (raw: unknown): string => (typeof raw === 'string' ? raw.trim().toUpperCase() : '');
@@ -76,6 +88,7 @@ export class Rooms {
           this.commit(room, applyMove(game, msg.pawn));
         }
         return;
+      case 'chat': return this.chat(conn, room, seat, msg.text);
       case 'again': return this.again(room, seat);
       case 'leave': return this.leave(conn);
     }
@@ -114,6 +127,7 @@ export class Rooms {
       timer: null,
       deadline: 0,
       emptySince: null,
+      chat: [],
     };
     this.rooms.set(room.code, room);
     this.sit(conn, room, 0, name, true);
@@ -140,12 +154,13 @@ export class Rooms {
       player.conn.replaced();
     }
     this.attach(conn, room, seat as Seat, player);
+    if (room.chat.length) conn.send({ t: 'chat', lines: room.chat, history: true });
     if (room.game && room.game.phase !== 'over' && !room.timer) this.startClock(room);
     this.broadcast(room);
   }
 
   private sit(conn: Conn, room: Room, seat: Seat, name: string, host: boolean): void {
-    const player: Player = { name, token: randomUUID(), conn: null, ready: true, host };
+    const player: Player = { name, token: randomUUID(), conn: null, ready: true, host, spoke: [] };
     room.players[seat] = player;
     this.attach(conn, room, seat, player);
     if (!this.startIfReady(room)) this.broadcast(room);
@@ -175,12 +190,26 @@ export class Rooms {
     if (!this.startIfReady(room)) this.broadcast(room);
   }
 
+  private chat(conn: Conn, room: Room, seat: Seat, raw: unknown): void {
+    const text = cleanChat(raw);
+    if (!text) return;
+    const player = room.players[seat]!;
+    const now = Date.now();
+    player.spoke = player.spoke.filter((t) => now - t < CHAT_WINDOW_MS);
+    if (player.spoke.length >= CHAT_BURST) return this.fail(conn, 'slow');
+    player.spoke.push(now);
+    const line: ChatLine = { seat, text };
+    room.chat = [...room.chat, line].slice(-CHAT_KEPT);
+    for (const p of room.players) p?.conn?.send({ t: 'chat', lines: [line], history: false });
+  }
+
   private leave(conn: Conn): void {
     const at = this.where.get(conn);
     if (!at) return;
     this.where.delete(conn);
     const { room, seat } = at;
     room.players[seat] = null;
+    room.chat = []; // a later player must not see it
     const rest = room.players[other(seat)];
     if (!rest) return this.remove(room);
     if (!rest.conn) room.emptySince ??= Date.now();

@@ -5,6 +5,8 @@ export const CODE_LENGTH = 6;
 export const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 export const NAME_MAX = 16;
 export const TURN_MS = 30_000;
+export const CHAT_MAX = 200;
+export const CHAT_KEPT = 50;
 
 export type ClientMessage =
   | { t: 'create'; name: string }
@@ -14,7 +16,13 @@ export type ClientMessage =
   | { t: 'roll'; die?: number }
   | { t: 'move'; pawn: number }
   | { t: 'again' }
+  | { t: 'chat'; text: string }
   | { t: 'leave' };
+
+export interface ChatLine {
+  seat: Seat;
+  text: string;
+}
 
 export interface PlayerView {
   name: string;
@@ -22,7 +30,7 @@ export interface PlayerView {
   ready: boolean;
 }
 
-export type ErrorCode = 'name' | 'not-found' | 'full' | 'gone' | 'busy';
+export type ErrorCode = 'name' | 'not-found' | 'full' | 'gone' | 'busy' | 'slow';
 
 export type ServerMessage =
   /** `host` is only ever present for the player who created the room. */
@@ -37,4 +45,6 @@ export type ServerMessage =
       /** Time left for the current player, or null when no clock is running. */
       msLeft: number | null;
     }
+  /** One new message, or everything so far when `history` is set. */
+  | { t: 'chat'; lines: ChatLine[]; history: boolean }
   | { t: 'error'; code: ErrorCode };

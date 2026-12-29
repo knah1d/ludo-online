@@ -49,7 +49,7 @@ const http = createServer(async (req, res) => {
 });
 
 const rooms = new Rooms();
-const wss = new WebSocketServer({ server: http, path: '/ws', maxPayload: 1024 });
+const wss = new WebSocketServer({ server: http, path: '/ws', maxPayload: 2048 });
 const alive = new WeakSet<WebSocket>();
 
 wss.on('connection', (ws) => {

@@ -178,6 +178,62 @@ test('dice control stays with the host after a rejoin and never passes on', () =
   assert.equal(room.game!.pawns[0][0], 12);
 });
 
+test('chat reaches both players and survives a refresh', () => {
+  const { a, b, code } = match();
+  rooms.handle(a, { t: 'chat', text: '  Good\nluck! ' });
+  rooms.handle(b, { t: 'chat', text: 'ধন্যবাদ, ক্\u200Dষ 👨\u200D👩\u200D👧' });
+  for (const c of [a, b]) {
+    assert.deepEqual(c.log.flatMap((m) => (m.t === 'chat' ? m.lines : [])), [
+      { seat: 0, text: 'Good luck!' },
+      { seat: 1, text: 'ধন্যবাদ, ক্\u200Dষ 👨\u200D👩\u200D👧' },
+    ]);
+  }
+  rooms.drop(b);
+  const back = new Client();
+  rooms.handle(back, { t: 'rejoin', code, token: b.last('joined').token });
+  assert.equal(back.last('chat').history, true);
+  assert.equal(back.last('chat').lines.length, 2);
+});
+
+test('chat is trimmed, limited in length and rate, and closed to outsiders', () => {
+  const { a, b, room } = match();
+  for (const text of ['', '   ', '\n\u0000', 7, null, {}]) rooms.handle(a, { t: 'chat', text } as never);
+  rooms.handle(new Client(), { t: 'chat', text: 'hi' });
+  assert.equal(room.chat.length, 0);
+
+  rooms.handle(a, { t: 'chat', text: '😀'.repeat(300) + 'x' });
+  assert.equal([...room.chat[0].text].length, 200);
+  rooms.handle(a, { t: 'chat', text: 'a\u202Eb' });
+  assert.equal(room.chat[1].text, 'a b');
+  for (let i = 0; i < 5; i++) rooms.handle(a, { t: 'chat', text: `spam ${i}` });
+  assert.equal(room.chat.length, 5);
+  assert.equal(a.last('error').code, 'slow');
+  assert.equal(b.last('error'), undefined);
+  rooms.handle(b, { t: 'chat', text: 'still fine' });
+  mock.timers.tick(10_000);
+  rooms.handle(a, { t: 'chat', text: 'back again' });
+  assert.equal(room.chat.at(-1)!.text, 'back again');
+});
+
+test('only recent chat is kept, and a new player never sees the old chat', () => {
+  const { a, b, code, room } = match();
+  for (let i = 0; i < 60; i++) {
+    mock.timers.tick(3_000);
+    rooms.handle(a, { t: 'chat', text: `message ${i}` });
+  }
+  assert.equal(room.chat.length, 50);
+  assert.equal(room.chat[0].text, 'message 10');
+  rooms.handle(b, { t: 'leave' });
+  rooms.handle(a, { t: 'again' });
+  const c = new Client();
+  rooms.handle(c, { t: 'join', code, name: 'Chandra' });
+  assert.equal(c.last('chat'), undefined);
+  rooms.drop(c);
+  const back = new Client();
+  rooms.handle(back, { t: 'rejoin', code, token: c.last('joined').token });
+  assert.equal(back.last('chat'), undefined);
+});
+
 test('a forced move is played without asking', () => {
   const { room, current } = match();
   const seat = room.game!.turn;
