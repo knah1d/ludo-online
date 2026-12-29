@@ -269,3 +269,19 @@ dialog::backdrop { background: rgb(6 3 1 / .55); }
   #bubble { top: 72px; max-width: 168px; }
   #result { width: 280px; padding: 18px; margin: auto 12px 12px auto; }
 }
+
+/* Light mode: the flame flickers on its own, over a table that is only drawn when something moves. */
+.candle-top { position: fixed; left: 0; top: 0; width: 0; height: 0; pointer-events: none; opacity: 0; transition: opacity .9s; }
+#table.lit ~ .candle-top { opacity: 1; }
+.candle-top i { position: absolute; left: 0; bottom: 0; translate: -50% 0; transform-origin: 50% 100%; }
+.flame::before { content: ''; position: absolute; inset: 0; background: url('./assets/flame.webp') 0 0 / 100% 100%; transform-origin: 50% 100%; animation: flicker 2.9s ease-in-out infinite; }
+.smoke { background: url('./assets/smoke.webp') 0 0 / 100% 100%; animation: smoke 11s ease-out both; }
+@keyframes flicker {
+  12% { transform: skewX(-2.5deg) scaleY(.97); } 24% { transform: skewX(1.5deg) scaleY(1.03); } 33% { transform: skewX(3.5deg) scaleY(.95); }
+  47% { transform: skewX(-1deg) scaleY(1.02); } 58% { transform: skewX(-3deg) scaleY(.98); } 71% { transform: skewX(2deg) scaleY(1.04); } 86% { transform: skewX(-1.5deg) scaleY(.96); }
+}
+@keyframes smoke {
+  0% { opacity: 0; transform: scaleY(.05); } 8% { opacity: .9; } 26% { opacity: 1; transform: scaleY(1); }
+  60% { opacity: .6; transform: scaleY(1.03) skewX(1.5deg); } 100% { opacity: 0; transform: scaleY(1.06) skewX(-1.5deg); }
+}
+@media (prefers-reduced-motion: reduce) { .flame::before { animation: none; } .smoke { display: none; } }

@@ -44,7 +44,10 @@ export class Candle extends Group {
   /** How low the gust has pressed it. */
   private duck = 0;
   private last = 0;
+  private lit = 1;
   private outSince = 0;
+  /** In light mode the flame and smoke are drawn by the page instead. */
+  flat = false;
 
   constructor() {
     super();
@@ -234,6 +237,16 @@ export class Candle extends Group {
     return Math.abs(this.strength - this.goal) > 0.01 || this.surge > 0.02 || this.duck > 0.02 || Math.abs(this.lean) + Math.abs(this.swing) * 0.1 > 0.01;
   }
 
+  /** Size of the flame in board squares, and how far it leans. */
+  get shape(): { width: number; height: number; lean: number } {
+    return { width: this.flame.scale.x * this.scale.x, height: this.lit > 0.04 ? this.flame.scale.y * this.scale.x : 0, lean: this.lean };
+  }
+
+  /** Where the flame meets the wick, in the room. */
+  get wick(): Vector3 {
+    return this.flame.getWorldPosition(new Vector3());
+  }
+
   /** Flicker, and turn the flat flame towards the viewer. `calm` keeps it still for people who prefer less motion. */
   burn(seconds: number, camera: Camera, calm: boolean): void {
     const step = Math.min(0.05, Math.max(0, seconds - this.last));
@@ -251,10 +264,11 @@ export class Candle extends Group {
       this.swing += (-this.lean * 260 - this.swing * 5) * step;
       this.lean += this.swing * step;
     }
-    const w = waver(seconds);
-    const lit = Math.max(0, this.strength) * (1 - this.duck * 0.55);
+    // A table that is drawn only now and then must be equally bright each time.
+    const w = this.flat ? 0 : waver(seconds);
+    const lit = this.lit = Math.max(0, this.strength) * (1 - this.duck * 0.55);
     this.light.intensity = LIGHT * (1 + w * 0.055) * lit;
-    this.light.position.x = Math.sin(seconds * 1.7) * 0.05 + this.lean * 1.3;
+    this.light.position.x = (this.flat ? 0 : Math.sin(seconds * 1.7) * 0.05) + this.lean * 1.3;
     this.light.position.y = HEIGHT + 1.35 * Math.min(1.5, 0.35 + lit * 0.65);
     this.glow.material.opacity = (0.9 + w * 0.1) * Math.min(1.3, lit);
     this.glow.scale.setScalar(0.7 + 0.3 * lit);
@@ -265,15 +279,15 @@ export class Candle extends Group {
     // Seen from above a flame looks shorter, but never flat.
     const level = Math.sqrt(Math.max(0, 1 - camera.getWorldDirection(new Vector3()).y ** 2));
     this.flame.scale.set(0.8 * Math.min(1.1, lit ** 0.35), 2.15 * (0.6 + 0.4 * level) * lit, 1);
-    this.flame.visible = lit > 0.04;
+    this.flame.visible = lit > 0.04 && !this.flat;
     this.wax.uniforms.power.value = 0.1 + (0.9 + w * 0.05) * Math.min(1.15, lit);
     this.wax.uniforms.size.value = this.scale.x;
 
     const out = this.goal === 0 && lit < 0.1;
     this.outSince = out ? this.outSince || this.last : 0;
     const age = this.last - this.outSince;
-    this.ember.emissiveIntensity = out ? 2.6 * Math.exp(-age * 0.5) : 0.35;
-    this.smoke.visible = out && !calm && age < 14;
+    this.ember.emissiveIntensity = out ? (this.flat ? 0.9 : 2.6 * Math.exp(-age * 0.5)) : 0.35;
+    this.smoke.visible = out && !calm && !this.flat && age < 14;
     this.smoke.material.uniforms.age.value = age;
     this.smoke.quaternion.copy(camera.quaternion);
   }

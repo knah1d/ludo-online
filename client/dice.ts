@@ -121,24 +121,64 @@ function clears(t: Throw, sides: Vector3[]): boolean {
   }));
 }
 
+/** Every throw is worked out for a player on this side, with the tray at their right. For the other player it is turned around. */
+const NEAR = new Vector3(-1, 0, 0);
+const RIGHT = new Vector3(0, 0, 1);
+const HALF_TURN = new Quaternion().setFromAxisAngle(UP, Math.PI);
+
+/** One try. Not every throw looks natural or stays inside the rim. */
+function attempt(): { made: Throw; good: boolean } | null {
+  const angle = between(0.1, 0.6);
+  const made = tumble(NEAR.clone().multiplyScalar(-Math.cos(angle)).addScaledVector(RIGHT, -Math.sin(angle)));
+  if (!made) return null;
+  // Nobody hits the exact middle.
+  const rest = NEAR.clone().multiplyScalar(between(-0.45, 0.2)).addScaledVector(RIGHT, between(-0.35, 0.35));
+  for (const frame of made.frames) frame.at.add(rest);
+  return { made, good: made.knocks.length > 2 && made.ms > 750 && made.ms < 1250 && clears(made, [NEAR, RIGHT]) };
+}
+
+/** Throws worked out ahead of time, because finding a good one can hold up a slow phone. */
+const ready: Throw[] = [];
+let preparing = false;
+export function prepareThrows(): void {
+  if (preparing) return;
+  preparing = true;
+  const next = () => {
+    if (ready.length >= 2) {
+      preparing = false;
+      return;
+    }
+    const found = attempt();
+    if (found?.good) ready.push(found.made);
+    setTimeout(next, 25);
+  };
+  setTimeout(next, 25);
+}
+
+function find(): Throw {
+  let last: Throw | null = null;
+  for (let tries = 0; tries < 80 || !last; tries++) {
+    const found = attempt();
+    if (!found) continue;
+    last = found.made;
+    if (found.good) break;
+  }
+  return last;
+}
+
 /**
- * A natural throw that shows the given number, from a player who sits on the `near` side with the tray at their right.
+ * A natural throw that shows the given number.
  * The fall is simulated first, whatever it lands on. Then the die is turned inside it so that the right face ends on top.
  */
-export function throwDie(value: number, near: Vector3, right: Vector3): Throw {
-  let best: Throw | null = null;
-  for (let tries = 0; tries < 80 || !best; tries++) {
-    const angle = between(0.1, 0.6);
-    const next = tumble(near.clone().multiplyScalar(-Math.cos(angle)).addScaledVector(right, -Math.sin(angle)));
-    if (!next) continue;
-    // Nobody hits the exact middle.
-    const rest = near.clone().multiplyScalar(between(-0.45, 0.2)).addScaledVector(right, between(-0.35, 0.35));
-    for (const frame of next.frames) frame.at.add(rest);
-    best = next;
-    if (next.knocks.length > 2 && next.ms > 750 && next.ms < 1250 && clears(next, [near, right])) break;
-  }
-  const top = NORMALS[faceUp(best.frames.at(-1)!.turn)];
+export function throwDie(value: number, opposite: boolean): Throw {
+  const made = ready.pop() ?? find();
+  const top = NORMALS[faceUp(made.frames.at(-1)!.turn)];
   const swap = new Quaternion().setFromUnitVectors(NORMALS[FACES.indexOf(value)], top);
-  for (const frame of best.frames) frame.turn.multiply(swap);
-  return best;
+  for (const { at, turn } of made.frames) {
+    turn.multiply(swap);
+    if (!opposite) continue;
+    at.applyQuaternion(HALF_TURN);
+    turn.premultiply(HALF_TURN);
+  }
+  return made;
 }

@@ -1,8 +1,8 @@
 import {
   BackSide, BoxGeometry, CircleGeometry, Color, ExtrudeGeometry, Fog, Group, HemisphereLight, LatheGeometry, Mesh, MeshBasicMaterial, MeshPhysicalMaterial,
-  MeshStandardMaterial, NeutralToneMapping, PCFShadowMap, PerspectiveCamera, PlaneGeometry, PMREMGenerator, Quaternion, RepeatWrapping,
+  MeshLambertMaterial, MeshPhongMaterial, MeshStandardMaterial, NeutralToneMapping, PCFShadowMap, PerspectiveCamera, PlaneGeometry, PMREMGenerator, Quaternion, RepeatWrapping,
   RingGeometry, Scene, Shape, SphereGeometry, SRGBColorSpace, TextureLoader, Vector2, Vector3, WebGLRenderer,
-  type BufferGeometry, type Texture,
+  type BufferGeometry, type Material, type Texture,
 } from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
@@ -13,7 +13,9 @@ import tableColour from './assets/table.webp';
 import tableNormal from './assets/table-normal.webp';
 import { layout, spotOf, TRAY, type Placement, type Spot } from './board.ts';
 import { Candle, CANDLE_TOP } from './candle.ts';
-import { DIE, FACES, NORMALS, ROUND, throwDie } from './dice.ts';
+import { DIE, FACES, NORMALS, prepareThrows, ROUND, throwDie } from './dice.ts';
+import { FlameLayer, PaintedShadows } from './light.ts';
+import { rememberLight, startsLight } from './quality.ts';
 import { boardTexture, cardBump, contactTexture, pipTexture, underTexture } from './textures.ts';
 
 /** Where a pawn could go: every square it passes, ending where it lands. */
@@ -66,6 +68,14 @@ const part = (ms: number, start: number, length: number) => Math.min(1, Math.max
 /** Turned so that an upright piece leans this way. */
 const leaning = (way: Vector3, angle: number) => new Quaternion().setFromAxisAngle(new Vector3().crossVectors(UP, way).normalize(), angle);
 
+/** Half-size photographs are plenty for a small screen, and take a quarter of the memory. */
+function shrink(image: HTMLImageElement): HTMLCanvasElement {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 512;
+  canvas.getContext('2d')!.drawImage(image, 0, 0, 512, 512);
+  return canvas;
+}
+
 export class Table {
   onPawn: (pawn: number) => void = () => {};
   onDie: () => void = () => {};
@@ -84,7 +94,12 @@ export class Table {
   private readonly board = new Group();
   private readonly pawns: [Group[], Group[]] = [[], []];
   /** Soft shadows that stay on the board while their piece is in the air. */
-  private readonly contacts: { piece: Group | Mesh; blot: Mesh<PlaneGeometry, MeshBasicMaterial>; rest: number }[] = [];
+  private readonly contacts: { piece: Group | Mesh; blot: Mesh<PlaneGeometry, MeshBasicMaterial>; shadow: Mesh; rest: number }[] = [];
+  /** Light mode, for phones that can't keep up: see `lighten`. */
+  private light = startsLight();
+  private readonly shadows = new PaintedShadows();
+  private readonly plain = new Map<Material, MeshLambertMaterial | MeshPhongMaterial>();
+  private readonly flame: FlameLayer;
   private readonly rings: Mesh[] = [];
   /** Dots along each possible route, and a marker where it lands. */
   private readonly steps: Mesh[] = [];
@@ -99,6 +114,8 @@ export class Table {
   /** Leaning in towards a capture: k runs from 0 (not at all) to 1. */
   private closeUp = { spot: new Vector3(), k: 0 };
   private leaned = 0;
+  /** The flame's place in board space. */
+  private readonly lamp = new Vector3();
   /** Whose victory is being shown. */
   private winner: Seat | null = null;
   private won = false;
@@ -110,12 +127,17 @@ export class Table {
   private frame = 0;
   private drawn = 0;
   private stale = true;
+  /** Whether the frame before this one was drawn in the same go, so the time between them means something. */
+  private ran = false;
+  private litAt = Infinity;
   private readonly timings: number[] = [];
+  private spent = 0;
+  private pacedBusy = false;
   private slow = 0;
   private readonly calm = matchMedia('(prefers-reduced-motion: reduce)');
 
   constructor(canvas: HTMLCanvasElement) {
-    this.renderer = new WebGLRenderer({ canvas, antialias: true, powerPreference: 'low-power' });
+    this.renderer = new WebGLRenderer({ canvas, antialias: !this.light, powerPreference: 'low-power' });
     this.renderer.outputColorSpace = SRGBColorSpace;
     this.renderer.toneMapping = NeutralToneMapping;
     this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
@@ -125,13 +147,16 @@ export class Table {
     this.scene.background = new Color('#0a0503');
     this.scene.fog = this.dark;
 
-    this.lightRoom();
+    this.flame = new FlameLayer(canvas);
+    this.scene.add(this.walls);
+    if (!this.light) this.lightRoom();
     this.scene.add(this.board, this.candle);
+    this.board.add(this.shadows);
     void this.layTable(canvas);
 
     const card = new Mesh(new PlaneGeometry(15, 15).rotateX(-Math.PI / 2), new MeshPhysicalMaterial({
-      map: boardTexture(Math.min(innerWidth, innerHeight) * devicePixelRatio > 900 ? 128 : 96),
-      bumpMap: cardBump(), bumpScale: 0.5, roughness: 0.6, clearcoat: 0.18, clearcoatRoughness: 0.45,
+      map: boardTexture(this.light ? 64 : Math.min(innerWidth, innerHeight) * devicePixelRatio > 900 ? 128 : 96),
+      bumpMap: this.light ? null : cardBump(), bumpScale: 0.5, roughness: 0.6, clearcoat: 0.18, clearcoatRoughness: 0.45,
     }));
     card.receiveShadow = true;
     this.board.add(card);
@@ -143,7 +168,7 @@ export class Table {
     const blot = contactTexture();
     const ground = (piece: Group | Mesh, size: number, rest: number) => {
       const mark = new Mesh(new PlaneGeometry(size, size).rotateX(-Math.PI / 2), new MeshBasicMaterial({ map: blot, transparent: true, depthWrite: false }));
-      this.contacts.push({ piece, blot: mark, rest });
+      this.contacts.push({ piece, blot: mark, shadow: this.shadows.addPiece(piece instanceof Group ? 'pawn' : 'die'), rest });
       this.board.add(mark);
     };
     for (const seat of [0, 1] as Seat[]) {
@@ -183,7 +208,7 @@ export class Table {
 
     this.die = new Mesh(
       new RoundedBoxGeometry(DIE, DIE, DIE, 5, ROUND),
-      FACES.map((n) => new MeshPhysicalMaterial({ map: pipTexture(n, false), bumpMap: pipTexture(n, true), bumpScale: 2, roughness: 0.32, clearcoat: 0.5, clearcoatRoughness: 0.2 })),
+      FACES.map((n) => new MeshPhysicalMaterial({ map: pipTexture(n, false), bumpMap: this.light ? null : pipTexture(n, true), bumpScale: 2, roughness: 0.32, clearcoat: 0.5, clearcoatRoughness: 0.2 })),
     );
     this.die.castShadow = this.die.receiveShadow = true;
     ground(this.die, 2.3, DIE / 2);
@@ -201,9 +226,19 @@ export class Table {
     addEventListener('resize', () => this.resize());
     // Animation frames stop in a hidden tab. Finish at once so the match can't fall behind.
     document.addEventListener('visibilitychange', () => {
+      this.ran = false;
       if (document.hidden) this.finishTweens();
       else this.wake();
     });
+    // The graphics chip gave up while we were on screen. Come back in light mode. The match is still there after a reload.
+    canvas.addEventListener('webglcontextlost', () => {
+      if (document.hidden || Date.now() - Number(sessionStorage.getItem('ludo-lost') ?? 0) < 60_000) return;
+      sessionStorage.setItem('ludo-lost', String(Date.now()));
+      rememberLight();
+      location.reload();
+    });
+    this.shadows.visible = false;
+    if (this.light) this.lighten();
     this.setSeat(0);
     this.snap(this.state, 0);
     this.resize();
@@ -211,7 +246,6 @@ export class Table {
 
   /** The candle is the only lamp. What little else there is stands for its light coming back off the walls. */
   private lightRoom(): void {
-    this.scene.add(this.walls);
     const room = new Scene();
     room.add(new Mesh(new SphereGeometry(40, 24, 16), new MeshBasicMaterial({ color: '#170a04', side: BackSide })));
     const flame = new Mesh(new SphereGeometry(1.6, 16, 12), new MeshBasicMaterial({ color: new Color(26, 17, 9) }));
@@ -251,25 +285,70 @@ export class Table {
 
     const loader = new TextureLoader();
     const photo = async (url: string, repeat: number, colour: boolean, turned = false): Promise<Texture> => {
-      const texture = await loader.loadAsync(url);
+      const texture: Texture = await loader.loadAsync(url);
+      if (this.light) texture.image = shrink(texture.image as HTMLImageElement);
       texture.wrapS = texture.wrapT = RepeatWrapping;
       texture.repeat.set(repeat, repeat);
-      texture.anisotropy = 8;
+      texture.anisotropy = this.light ? 2 : 8;
       if (turned) texture.rotation = Math.PI / 2;
       if (colour) texture.colorSpace = SRGBColorSpace;
       return texture;
     };
     try {
-      [table.map, table.normalMap, wood.map, wood.normalMap] = await Promise.all([
-        photo(tableColour, 3.7, true), photo(tableNormal, 3.7, false), photo(frameColour, 0.09, true, true), photo(frameNormal, 0.09, false, true),
+      const grain = !this.light;
+      const [top, topGrain, rails, railGrain] = await Promise.all([
+        photo(tableColour, 3.7, true), grain ? photo(tableNormal, 3.7, false) : null, photo(frameColour, 0.09, true, true), grain ? photo(frameNormal, 0.09, false, true) : null,
       ]);
-      table.color.set('#e6b58c');
-      wood.color.set('#d9a07c');
-      table.needsUpdate = wood.needsUpdate = true;
+      for (const [original, map, normalMap, colour] of [[table, top, topGrain, '#e6b58c'], [wood, rails, railGrain, '#d9a07c']] as const) {
+        const material = this.plain.get(original) ?? original;
+        material.map = map;
+        if (!this.light) material.normalMap = normalMap;
+        material.color.set(colour);
+        material.needsUpdate = true;
+      }
     } catch {
       // Plain wood colour is a fine fallback on a bad connection.
     }
+    this.litAt = performance.now();
+    prepareThrows();
     canvas.classList.add('lit');
+    this.wake();
+  }
+
+  /**
+   * The same table for a fraction of the work: simpler surfaces, painted shadows, fewer pixels, and a flame
+   * that flickers on its own so that nothing is drawn while nothing moves.
+   */
+  private lighten(): void {
+    this.light = this.candle.flat = this.shadows.visible = this.renderer.localClippingEnabled = true;
+    const { light } = this.candle;
+    this.renderer.shadowMap.enabled = light.castShadow = false;
+    light.shadow.map?.dispose();
+    light.shadow.map = null;
+    this.scene.environment?.dispose();
+    this.scene.environment = null;
+    const simple = (material: Material): Material => {
+      if (!(material instanceof MeshStandardMaterial)) return material;
+      let plain = this.plain.get(material);
+      if (!plain) {
+        const { map, color } = material;
+        if (map) map.anisotropy = 2;
+        // The pieces are small enough to keep their shine.
+        const glossy = material instanceof MeshPhysicalMaterial && material.clearcoat >= 0.5;
+        plain = glossy ? new MeshPhongMaterial({ map, color, specular: '#6b4a2c', shininess: 70 }) : new MeshLambertMaterial({ map, color });
+        this.plain.set(material, plain);
+        material.normalMap?.dispose();
+        material.bumpMap?.dispose();
+        material.dispose();
+      }
+      return plain;
+    };
+    this.scene.traverse((thing) => {
+      if (!(thing instanceof Mesh)) return;
+      thing.material = Array.isArray(thing.material) ? thing.material.map(simple) : simple(thing.material);
+    });
+    this.renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
+    this.renderer.setSize(innerWidth, innerHeight, false);
     this.wake();
   }
 
@@ -322,6 +401,7 @@ export class Table {
       ring.scale.setScalar(pawn.scale.x);
     });
     this.dieRing.visible = die;
+    for (const ring of [...this.rings, this.dieRing]) (ring.material as MeshBasicMaterial).opacity = 1;
     this.dieRing.position.copy(at(TRAY[this.seat], 0.02));
     for (const pawn of this.pawns[this.seat]) pawn.position.y = 0;
     this.wake();
@@ -342,8 +422,8 @@ export class Table {
   /** The player picks the die up, brings it to the edge of the board and throws it into their tray. */
   async roll(seat: Seat, value: number): Promise<void> {
     await this.passDie(seat);
-    const near = new Vector3(seat === 0 ? -1 : 1, 0, 0);
-    const { ms: length, frames, knocks } = throwDie(value, near, new Vector3(0, 0, -near.x));
+    const { ms: length, frames, knocks } = throwDie(value, seat === 1);
+    prepareThrows();
     const tray = at(TRAY[seat]);
     const from = { at: this.die.position.clone().sub(tray), turn: this.die.quaternion.clone() };
     let knocked = 0;
@@ -406,7 +486,7 @@ export class Table {
       topple?.step(ms - struck);
       if (drama) {
         const near = glide(part(real, leanFrom, Math.max(360, struck - leanFrom))) - glide(part(real, leanBack, RETURN_MS));
-        this.closeUp.k = near * (0.3 + 0.7 * stake);
+        if (!this.light) this.closeUp.k = near * (0.3 + 0.7 * stake);
         if (!hit && ms >= struck && t < 1) this.candle.gust(0.35 + 0.65 * stake);
         hit ||= ms >= struck;
       }
@@ -754,10 +834,14 @@ export class Table {
 
   private readonly draw = (now: number): void => {
     this.frame = 0;
-    const waiting = this.movable.length > 0 || this.dieRing.visible;
-    const busy = this.tweens.size > 0 || this.candle.restless || this.poseMove !== null || this.stale || (waiting && !this.calm.matches);
-    if (busy || now - this.drawn >= IDLE_FRAME_MS - 4) {
-      if (this.tweens.size || this.poseMove) this.pace(now - this.drawn);
+    const still = this.light || this.calm.matches;
+    const waiting = !still && (this.movable.length > 0 || this.dieRing.visible);
+    const moving = this.tweens.size > 0 || this.poseMove !== null || this.candle.restless;
+    const busy = moving || this.stale || waiting;
+    // Steady is better than fast on a phone that can't do both.
+    if ((busy && !this.light) || now - this.drawn >= IDLE_FRAME_MS - 4) {
+      if (this.ran && now - this.litAt > 1000) this.pace(now - this.drawn, busy);
+      this.ran = true;
       this.drawn = now;
       for (const t of this.tweens) {
         const k = Math.min(1, Math.max(0, (now - t.start) / t.ms));
@@ -765,13 +849,14 @@ export class Table {
         if (k === 1) { this.tweens.delete(t); t.done(); }
       }
       this.stepCamera(now);
-      if (waiting && !this.calm.matches) {
+      if (waiting) {
         const beat = (Math.sin(now / 190) + 1) / 2;
         for (const i of this.movable) this.pawns[this.seat][i].position.y = beat * 0.22;
         for (const ring of this.rings) (ring.material as MeshBasicMaterial).opacity = 0.5 + beat * 0.5;
         (this.dieRing.material as MeshBasicMaterial).opacity = 0.4 + beat * 0.6;
       }
-      for (const { piece, blot, rest } of this.contacts) {
+      if (this.light) this.board.worldToLocal(this.candle.light.getWorldPosition(this.lamp));
+      for (const { piece, blot, shadow, rest } of this.contacts) {
         // A pawn on its side touches the board along its body, not under its foot.
         const body = new Vector3(0, piece === this.die ? 0 : 0.5 * piece.scale.x, 0).applyQuaternion(piece.quaternion);
         const lying = piece === this.die ? 0 : Math.hypot(body.x, body.z) * 2 * FOOT;
@@ -780,40 +865,71 @@ export class Table {
         blot.scale.setScalar(piece.scale.x * (1 + lift * 0.35));
         blot.material.opacity = 0.62 / (1 + lift * 2.4);
         blot.visible = Math.max(Math.abs(blot.position.x), Math.abs(blot.position.z)) < 7.4;
+        if (!this.light) continue;
+        shadow.visible = this.candle.strength > 0.3;
+        if (piece === this.die) this.shadows.cast(shadow, piece.position.clone().setY(Math.max(0, lift)), piece.position.clone().setY(lift + DIE), 0.62, this.lamp);
+        else this.shadows.cast(shadow, piece.position, body.multiplyScalar(2).add(piece.position), FOOT * piece.scale.x, this.lamp);
       }
-      if (busy) this.renderer.shadowMap.needsUpdate = true;
+      if (busy && !this.light) this.renderer.shadowMap.needsUpdate = true;
       this.stale = false;
       this.candle.burn(now / 1000, this.camera, this.calm.matches);
       // With the candle out, only a little of the night is left to see by.
       const lit = Math.min(1, this.candle.strength);
       this.walls.color.set('#8d93a6').lerp(WARM, lit);
-      this.walls.intensity = 0.68 - 0.26 * lit + Math.max(0, this.candle.strength - 1) * 1.4;
+      this.walls.intensity = 0.68 - (this.light ? 0.1 : 0.26) * lit + Math.max(0, this.candle.strength - 1) * 1.4;
       this.scene.environmentIntensity = 0.12 + 0.88 * lit;
       this.renderer.render(this.scene, this.camera);
+      if (this.light) this.placeFlame();
     }
-    if (this.calm.matches && !this.tweens.size && !this.poseMove && !this.stale) return;
+    if (still && !this.tweens.size && !this.poseMove && !this.stale && !this.candle.restless) {
+      this.ran = false;
+      return;
+    }
     this.frame ||= requestAnimationFrame(this.draw);
   };
 
-  /** Slower phones get a softer picture rather than a stuttering one. */
-  private pace(ms: number): void {
-    if (ms > 250) return; // came back from a pause
+  private placeFlame(): void {
+    const wick = this.candle.wick;
+    const depth = -wick.clone().applyMatrix4(this.camera.matrixWorldInverse).z;
+    const unit = innerHeight / 2 / Math.tan((this.camera.fov * Math.PI) / 360) / depth;
+    const { x, y } = wick.project(this.camera);
+    this.flame.place(((x + 1) / 2) * innerWidth, ((1 - y) / 2) * innerHeight, unit, this.candle.shape, this.candle.strength < 0.1);
+  }
+
+  /** Slower phones get a softer picture, and the slowest get light mode, rather than a stuttering one. */
+  private pace(ms: number, busy: boolean): void {
+    if (busy !== this.pacedBusy) this.timings.length = this.spent = 0;
+    this.pacedBusy = busy;
     this.timings.push(ms);
-    if (this.timings.length < 40) return;
-    const typical = this.timings.sort((a, b) => a - b)[20];
-    this.timings.length = 0;
+    this.spent += ms;
+    // On a phone that is really struggling, forty frames would take far too long.
+    if (this.timings.length < 40 && (this.spent < 1500 || this.timings.length < 5)) return;
+    const typical = this.timings.sort((a, b) => a - b)[this.timings.length >> 1];
+    this.timings.length = this.spent = 0;
+    // An idle table is drawn at an easy pace anyway, so only a crawl means anything there.
+    const slow = typical > (busy ? (this.light ? 45 : 38) : 55);
     // One slow spell can be anything. Two in a row is the phone.
-    this.slow = typical < 26 ? 0 : this.slow + 1;
-    if (this.slow < 2) return;
+    this.slow = slow ? this.slow + 1 : 0;
+    if (this.slow < 2 && typical < 150) return;
     this.slow = 0;
+    if (!this.light && typical > 55) {
+      rememberLight();
+      this.lighten();
+      return;
+    }
     const ratio = this.renderer.getPixelRatio();
     const { shadow } = this.candle.light;
     if (ratio > 1.5) this.renderer.setPixelRatio(1.5);
-    else if (shadow.mapSize.x > 512) {
+    else if (!this.light && shadow.mapSize.x > 512) {
       shadow.mapSize.set(512, 512);
       shadow.map?.dispose();
       shadow.map = null;
     } else if (ratio > 1) this.renderer.setPixelRatio(ratio > 1.25 ? 1.25 : 1);
+    else if (!this.light) {
+      rememberLight();
+      this.lighten();
+      return;
+    } else if (ratio > 0.8) this.renderer.setPixelRatio(0.8);
     else return;
     this.renderer.setSize(innerWidth, innerHeight, false);
     this.stale = true;
