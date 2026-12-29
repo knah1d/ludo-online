@@ -136,7 +136,7 @@ export class Table {
         this.board.add(mark);
       }
     };
-    flatMark(new CircleGeometry(0.09, 16).rotateX(-Math.PI / 2), 0.55, this.steps, 24);
+    flatMark(new CircleGeometry(0.13, 16).rotateX(-Math.PI / 2), 0.55, this.steps, 24);
     flatMark(new CircleGeometry(0.24, 28).rotateX(-Math.PI / 2), 0.8, this.landings, 4);
     // A capture is a cross-hair around the pawn that would be sent back.
     const arc = (i: number) => new RingGeometry(0.4, 0.58, 10, 1, (i * Math.PI) / 2 + 0.3, Math.PI / 2 - 0.6).rotateX(-Math.PI / 2);

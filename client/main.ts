@@ -112,6 +112,7 @@ function toHome(message = ''): void {
   latest = null;
   session.clear();
   isHost = false;
+  mountControl();
   setControl(false);
   if (!invite) history.replaceState(null, '', '/');
   show('home');
@@ -199,12 +200,15 @@ async function settle(update: Update): Promise<void> {
     if (!wasMyTurn) {
       announce('Your turn', mySeat);
       buzz(80);
+    } else if (update.events.length && update.events[0].e !== 'start') {
+      const news = describe(update.events.at(-1)!);
+      say(news ? `${news}. Roll again` : 'Roll again');
     }
   }
   if (online) wasMyTurn = myTurn;
   document.title = myTurn ? `Your turn. ${TITLE}` : TITLE;
   rollButton.disabled = !canRoll;
-  drawPicker(canRoll, game.sixes === 2);
+  drawPicker(canRoll, canRoll && game.sixes === 2);
   const routes = moves.map((pawn) => routeOf(game, pawn));
   table.highlight(routes, canRoll);
   drawPawnKeys(routes);
@@ -376,14 +380,13 @@ function setControl(on: boolean): void {
 
 function drawControl(): void {
   const on = controlOn();
-  $('dice-control').hidden = !isHost;
-  $('dice-control').setAttribute('aria-pressed', String(on));
-  $('picker').hidden = !on;
+  toggle.setAttribute('aria-pressed', String(on));
+  picker.hidden = !on;
   $('game').classList.toggle('picking', on);
 }
 
 function drawPicker(enabled: boolean, thirdSix: boolean): void {
-  for (const face of $('picker').children as Iterable<HTMLButtonElement>) {
+  for (const face of picker.children as Iterable<HTMLButtonElement>) {
     const ends = thirdSix && face.dataset.die === '6';
     face.disabled = !enabled;
     face.classList.toggle('ends', ends);
@@ -391,9 +394,29 @@ function drawPicker(enabled: boolean, thirdSix: boolean): void {
   }
 }
 
-/** Built only for the host, so the other player's page has no trace of it. */
-function buildPicker(): void {
-  if (!isHost || $('picker').childElementCount) return;
+/** Added to the page only for the host, so the other player's page never contains it. */
+const toggle = document.createElement('button');
+const picker = document.createElement('div');
+function mountControl(): void {
+  if (!isHost) {
+    toggle.remove();
+    picker.remove();
+    return;
+  }
+  $('quit').after(toggle);
+  $('roll').before(picker);
+  if (picker.childElementCount) return;
+  toggle.type = 'button';
+  toggle.id = 'dice-control';
+  toggle.className = 'tool';
+  toggle.textContent = 'Dice control';
+  toggle.onclick = () => {
+    setControl(!controlOn());
+    fit();
+  };
+  picker.id = 'picker';
+  picker.setAttribute('role', 'group');
+  picker.setAttribute('aria-label', 'Choose your roll');
   for (const [die, pips] of Object.entries(PIPS)) {
     const face = document.createElement('button');
     face.type = 'button';
@@ -401,13 +424,14 @@ function buildPicker(): void {
     const dots = pips.map(([x, y]) => `<circle cx="${20 + x * 9}" cy="${20 + y * 9}" r="3.8"/>`).join('');
     face.innerHTML = `<svg viewBox="0 0 40 40" aria-hidden="true">${dots}</svg>`;
     face.onclick = () => roll(Number(die));
-    $('picker').append(face);
+    picker.append(face);
   }
   drawPicker(false, false);
 }
 
 function choose(pawn: number): void {
   lock();
+  say('');
   net.send({ t: 'move', pawn });
 }
 
@@ -452,7 +476,7 @@ net.onMessage = (msg) => {
     roomCode = msg.code;
     isHost = msg.host === true;
     invite = null;
-    buildPicker();
+    mountControl();
     drawControl();
     session.save({ code: msg.code, token: msg.token });
     fail('');
@@ -559,10 +583,6 @@ $('cancel').onclick = leave;
 
 rollButton.onclick = () => roll();
 table.onDie = () => roll();
-$('dice-control').onclick = () => {
-  setControl(!controlOn());
-  fit();
-};
 addEventListener('keydown', (ev) => {
   const typing = ev.target instanceof HTMLInputElement || ev.ctrlKey || ev.metaKey || ev.altKey;
   if (controlOn() && !typing && !confirmBox.open && /^[1-6]$/.test(ev.key)) roll(Number(ev.key));
