@@ -1,0 +1,21 @@
+{
+  "name": "chhokka-ludo",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "vite build && node server/index.ts",
+    "dev:server": "node --watch server/index.ts",
+    "dev:client": "vite --host",
+    "test": "node --test test/*.test.ts",
+    "check": "tsc"
+  },
+  "dependencies": {
+    "@fontsource/baloo-da-2": "^6.0.1",
+    "@fontsource/hind-siliguri": "^6.0.0",
+    "three": "^0.188.0",
+    "ws": "^8.23.4"
+  }
+}

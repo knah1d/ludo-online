@@ -1,0 +1,38 @@
+import type { Game, GameEvent, Seat } from './rules.ts';
+
+export const CODE_LENGTH = 6;
+/** No 0/O, 1/I/L: codes get read aloud and typed by hand. */
+export const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+export const NAME_MAX = 16;
+export const TURN_MS = 30_000;
+
+export type ClientMessage =
+  | { t: 'create'; name: string }
+  | { t: 'join'; code: string; name: string }
+  | { t: 'rejoin'; code: string; token: string }
+  | { t: 'roll' }
+  | { t: 'move'; pawn: number }
+  | { t: 'again' }
+  | { t: 'leave' };
+
+export interface PlayerView {
+  name: string;
+  online: boolean;
+  ready: boolean;
+}
+
+export type ErrorCode = 'name' | 'not-found' | 'full' | 'gone' | 'busy';
+
+export type ServerMessage =
+  | { t: 'joined'; code: string; seat: Seat; token: string }
+  | {
+      t: 'update';
+      /** What just happened, oldest first. Empty when only the players changed. */
+      events: GameEvent[];
+      /** Null while waiting for the second player. */
+      game: Game | null;
+      players: [PlayerView | null, PlayerView | null];
+      /** Time left for the current player, or null when no clock is running. */
+      msLeft: number | null;
+    }
+  | { t: 'error'; code: ErrorCode };
