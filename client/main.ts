@@ -92,17 +92,17 @@ function fit(): void {
     const box = chat.box();
     if (portrait) {
       const bottom = box ? innerHeight - box.top + 8 : controlOn() ? 192 : 132;
-      return table.setInsets({ top: 124, bottom, left: 6, right: 6 });
+      return table.setInsets({ top: 124, bottom, left: 3, right: 3 }, 'match');
     }
-    const side = innerHeight <= 480 ? 190 : 270;
+    const side = innerHeight <= 480 ? 184 : 252;
     const left = box && box.left < innerWidth / 2 ? box.right + 10 : side;
-    return table.setInsets({ top: 14, bottom: 14, left, right: side });
+    return table.setInsets({ top: 8, bottom: 8, left, right: side }, 'match');
   }
   const panel = $(screen).getBoundingClientRect();
   if (innerWidth <= 860 || portrait) {
-    return table.setInsets({ top: 16, bottom: Math.min(innerHeight - 150, innerHeight - panel.top + 12), left: 16, right: 16 });
+    return table.setInsets({ top: 84, bottom: Math.min(innerHeight - 220, innerHeight - panel.top + 14), left: 6, right: 6 }, 'menu');
   }
-  table.setInsets({ top: 40, bottom: 40, left: panel.right + 30, right: 40 });
+  table.setInsets({ top: 170, bottom: 30, left: panel.right + 24, right: 24 }, 'menu');
 }
 
 function drawHome(): void {

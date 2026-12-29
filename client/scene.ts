@@ -1,30 +1,46 @@
 import {
-  BoxGeometry, CircleGeometry, CylinderGeometry, type BufferGeometry, DirectionalLight, Group, HemisphereLight, LatheGeometry, Mesh, MeshBasicMaterial,
-  MeshStandardMaterial, PCFSoftShadowMap, PerspectiveCamera, PlaneGeometry, PMREMGenerator, Quaternion, RingGeometry,
-  Scene, SRGBColorSpace, Vector2, Vector3, WebGLRenderer, Color,
+  BackSide, BoxGeometry, CircleGeometry, Color, ExtrudeGeometry, Group, HemisphereLight, LatheGeometry, Mesh, MeshBasicMaterial, MeshPhysicalMaterial,
+  MeshStandardMaterial, NeutralToneMapping, PCFShadowMap, PerspectiveCamera, PlaneGeometry, PMREMGenerator, Quaternion, RepeatWrapping,
+  RingGeometry, Scene, Shape, SphereGeometry, SRGBColorSpace, TextureLoader, Vector2, Vector3, WebGLRenderer,
+  type BufferGeometry, type Texture,
 } from 'three';
-import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { newGame, other, YARD, type GameEvent, type Seat } from '../shared/rules.ts';
+import { HOME, newGame, other, YARD, type GameEvent, type Seat } from '../shared/rules.ts';
+import frameColour from './assets/frame.webp';
+import frameNormal from './assets/frame-normal.webp';
+import tableColour from './assets/table.webp';
+import tableNormal from './assets/table-normal.webp';
 import { layout, spotOf, TRAY, type Placement, type Spot } from './board.ts';
-import { boardTexture, clothTexture, COLOURS, pipTexture, woodTexture } from './textures.ts';
+import { Candle } from './candle.ts';
+import { boardTexture, cardBump, contactTexture, pipTexture, underTexture } from './textures.ts';
 
 /** Where a pawn could go: every square it passes, ending where it lands. */
 export interface Route { pawn: number; path: Spot[]; captures: boolean }
 export interface Insets { top: number; right: number; bottom: number; left: number }
+/** The menus look across the table. The match looks down on it, from your chair. */
+export type View = 'menu' | 'match';
 type Pawns = [number[], number[]];
 type Move = Extract<GameEvent, { e: 'move' }>;
+/** Everything that decides what the camera sees. */
+interface Pose { tilt: number; turn: number; distance: number; dx: number; dy: number; candle: Vector3; size: number }
 
-const DIE = 1.25;
-const NIGHT = '#171a3d';
+const DIE = 1.2;
+const PAWN_COLOURS: Record<Seat, string> = { 0: '#b5171d', 1: '#f7c02a' };
+const MARK = '#2b150b';
+const TABLE_Y = -0.62;
+/** Half the width of the board with its frame. */
+const EDGE = 8.27;
 /** Box faces in three.js order (+x -x +y -y +z -z). Opposite faces add up to seven. */
 const FACES = [3, 4, 1, 6, 2, 5];
 const NORMALS = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]].map((n) => new Vector3(...n));
 const UP = new Vector3(0, 1, 0);
+/** A resting table needs no more than this for a flickering flame. */
+const IDLE_FRAME_MS = 1000 / 30;
 
 const at = ([col, row]: Spot, y = 0) => new Vector3(col - 7, y, row - 7);
 const ease = (t: number) => 1 - (1 - t) ** 3;
+const glide = (t: number) => t * t * (3 - 2 * t);
 
 export class Table {
   onPawn: (pawn: number) => void = () => {};
@@ -37,8 +53,11 @@ export class Table {
   private readonly renderer: WebGLRenderer;
   private readonly scene = new Scene();
   private readonly camera = new PerspectiveCamera(30, 1, 1, 200);
+  private readonly candle = new Candle();
   private readonly board = new Group();
   private readonly pawns: [Group[], Group[]] = [[], []];
+  /** Soft shadows that stay on the board while their piece is in the air. */
+  private readonly contacts: { piece: Group | Mesh; blot: Mesh<PlaneGeometry, MeshBasicMaterial>; rest: number }[] = [];
   private readonly rings: Mesh[] = [];
   /** Dots along each possible route, and a marker where it lands. */
   private readonly steps: Mesh[] = [];
@@ -47,107 +66,94 @@ export class Table {
   private readonly die: Mesh;
   private readonly dieRing: Mesh;
   private readonly tweens = new Set<{ start: number; ms: number; step(t: number): void; done(): void }>();
+  private view: View = 'menu';
   private insets: Insets = { top: 0, right: 0, bottom: 0, left: 0 };
+  private pose: Pose | null = null;
+  private poseMove: { from: Pose; to: Pose; start: number; ms: number } | null = null;
   private state: Pawns = newGame(0).pawns;
   private seat: Seat = 0;
   private dieSeat: Seat = 0;
   private movable: number[] = [];
   private frame = 0;
+  private drawn = 0;
+  private stale = true;
+  private readonly timings: number[] = [];
+  private slow = 0;
   private readonly calm = matchMedia('(prefers-reduced-motion: reduce)');
 
   constructor(canvas: HTMLCanvasElement) {
-    this.renderer = new WebGLRenderer({ canvas: canvas, antialias: true, powerPreference: 'low-power' });
+    this.renderer = new WebGLRenderer({ canvas, antialias: true, powerPreference: 'low-power' });
     this.renderer.outputColorSpace = SRGBColorSpace;
+    this.renderer.toneMapping = NeutralToneMapping;
     this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = PCFSoftShadowMap;
-    this.scene.background = new Color(NIGHT);
-    const pmrem = new PMREMGenerator(this.renderer);
-    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    this.scene.environmentIntensity = 0.3;
-    pmrem.dispose();
+    this.renderer.shadowMap.type = PCFShadowMap;
+    this.renderer.shadowMap.autoUpdate = false; // only when a piece moves
+    this.scene.background = new Color('#0a0503');
 
-    this.scene.add(new HemisphereLight('#fff4e0', '#4a4a80', 0.95));
-    const sun = new DirectionalLight('#ffeed2', 1.75);
-    sun.position.set(-9, 18, 5);
-    sun.castShadow = true;
-    sun.shadow.mapSize.set(2048, 2048);
-    Object.assign(sun.shadow.camera, { left: -13, right: 13, top: 13, bottom: -13, near: 4, far: 40 });
-    sun.shadow.radius = 4;
-    sun.shadow.bias = -0.0006;
-    sun.shadow.normalBias = 0.03;
-    this.scene.add(sun, this.board);
+    this.lightRoom();
+    this.scene.add(this.board, this.candle);
+    void this.layTable(canvas);
 
-    const flat = (size: number, map: MeshStandardMaterial, y: number) => {
-      const mesh = new Mesh(new PlaneGeometry(size, size).rotateX(-Math.PI / 2), map);
-      mesh.position.y = y;
-      mesh.receiveShadow = true;
-      return mesh;
+    const card = new Mesh(new PlaneGeometry(15, 15).rotateX(-Math.PI / 2), new MeshPhysicalMaterial({
+      map: boardTexture(Math.min(innerWidth, innerHeight) * devicePixelRatio > 900 ? 128 : 96),
+      bumpMap: cardBump(), bumpScale: 0.5, roughness: 0.6, clearcoat: 0.18, clearcoatRoughness: 0.45,
+    }));
+    card.receiveShadow = true;
+    this.board.add(card);
+
+    const profile = [[0, 0], [0.35, 0], [0.385, 0.03], [0.385, 0.1], [0.34, 0.16], [0.26, 0.21], [0.2, 0.3], [0.155, 0.45], [0.13, 0.62],
+      [0.135, 0.68], [0.215, 0.71], [0.225, 0.745], [0.2, 0.775], [0.135, 0.795]].map(([x, y]) => new Vector2(x, y));
+    for (let a = -1.05; a <= Math.PI / 2 + 0.01; a += 0.13) profile.push(new Vector2(Math.max(0, Math.cos(a) * 0.235), 0.995 + Math.sin(a) * 0.235));
+    const shape = new LatheGeometry(profile, 32);
+    const blot = contactTexture();
+    const ground = (piece: Group | Mesh, size: number, rest: number) => {
+      const mark = new Mesh(new PlaneGeometry(size, size).rotateX(-Math.PI / 2), new MeshBasicMaterial({ map: blot, transparent: true, depthWrite: false }));
+      this.contacts.push({ piece, blot: mark, rest });
+      this.board.add(mark);
     };
-    this.scene.add(flat(56, new MeshStandardMaterial({ map: clothTexture(56), roughness: 1, transparent: true }), -0.62));
-    this.board.add(flat(15, new MeshStandardMaterial({ map: boardTexture(), roughness: 0.55 }), 0));
-
-    const wood = new MeshStandardMaterial({ map: woodTexture(), roughness: 0.45 });
-    const base = new Mesh(new BoxGeometry(16.1, 0.56, 16.1), wood);
-    base.position.y = -0.3;
-    base.castShadow = base.receiveShadow = true;
-    this.board.add(base);
-    for (let i = 0; i < 4; i++) {
-      const rail = new Mesh(new RoundedBoxGeometry(16.3, 0.62, 0.62, 3, 0.14), wood);
-      const side = new Group();
-      rail.position.set(0, 0.02, 7.83);
-      rail.castShadow = rail.receiveShadow = true;
-      side.rotation.y = (i * Math.PI) / 2;
-      side.add(rail);
-      this.board.add(side);
-    }
-
-    const profile = [
-      [0, 0], [0.36, 0], [0.38, 0.05], [0.36, 0.13], [0.28, 0.19], [0.2, 0.3], [0.145, 0.52], [0.135, 0.66],
-      [0.21, 0.71], [0.21, 0.76], [0.13, 0.8], [0.2, 0.87], [0.245, 0.98], [0.23, 1.1], [0.15, 1.2], [0, 1.24],
-    ].map(([x, y]) => new Vector2(x, y));
-    const shape = new LatheGeometry(profile, 28);
-    const ringShape = new RingGeometry(0.42, 0.56, 36).rotateX(-Math.PI / 2);
-    const seats: [Seat, string][] = [[0, COLOURS.red], [1, COLOURS.yellow]];
-    for (const [seat, colour] of seats) {
-      const paint = new MeshStandardMaterial({ color: colour, roughness: 0.28 });
+    for (const seat of [0, 1] as Seat[]) {
+      const paint = new MeshPhysicalMaterial({ color: PAWN_COLOURS[seat], roughness: 0.36, clearcoat: 0.8, clearcoatRoughness: 0.18 });
       for (let i = 0; i < 4; i++) {
         const body = new Mesh(shape, paint);
-        body.castShadow = true;
+        body.castShadow = body.receiveShadow = true;
         const pawn = new Group();
         pawn.add(body);
         this.pawns[seat].push(pawn);
         this.board.add(pawn);
+        ground(pawn, 1.25, 0);
       }
     }
+    const ringShape = new RingGeometry(0.44, 0.58, 40).rotateX(-Math.PI / 2);
     for (let i = 0; i < 4; i++) {
-      const ring = new Mesh(ringShape, new MeshBasicMaterial({ color: COLOURS.ink, transparent: true }));
+      const ring = new Mesh(ringShape, new MeshBasicMaterial({ color: MARK, transparent: true }));
       ring.visible = false;
       this.rings.push(ring);
       this.board.add(ring);
     }
 
-    const flatMark = (shape: BufferGeometry, opacity: number, list: Mesh[], count: number) => {
-      const paint = new MeshBasicMaterial({ color: COLOURS.ink, transparent: true, opacity });
+    const flatMark = (form: BufferGeometry, opacity: number, list: Mesh[], count: number) => {
+      const paint = new MeshBasicMaterial({ color: MARK, transparent: true, opacity });
       for (let i = 0; i < count; i++) {
-        const mark = new Mesh(shape, paint);
+        const mark = new Mesh(form, paint);
         mark.visible = false;
         list.push(mark);
         this.board.add(mark);
       }
     };
-    flatMark(new CircleGeometry(0.13, 16).rotateX(-Math.PI / 2), 0.55, this.steps, 24);
-    flatMark(new CircleGeometry(0.24, 28).rotateX(-Math.PI / 2), 0.8, this.landings, 4);
+    flatMark(new CircleGeometry(0.13, 16).rotateX(-Math.PI / 2), 0.6, this.steps, 24);
+    flatMark(new CircleGeometry(0.24, 28).rotateX(-Math.PI / 2), 0.85, this.landings, 4);
     // A capture is a cross-hair around the pawn that would be sent back.
     const arc = (i: number) => new RingGeometry(0.4, 0.58, 10, 1, (i * Math.PI) / 2 + 0.3, Math.PI / 2 - 0.6).rotateX(-Math.PI / 2);
     flatMark(mergeGeometries([0, 1, 2, 3].map(arc)), 1, this.targets, 4);
 
     this.die = new Mesh(
-      new RoundedBoxGeometry(DIE, DIE, DIE, 4, 0.2),
-      FACES.map((n) => new MeshStandardMaterial({ map: pipTexture(n), roughness: 0.3 })),
+      new RoundedBoxGeometry(DIE, DIE, DIE, 5, 0.2),
+      FACES.map((n) => new MeshPhysicalMaterial({ map: pipTexture(n, false), bumpMap: pipTexture(n, true), bumpScale: 2, roughness: 0.32, clearcoat: 0.5, clearcoatRoughness: 0.2 })),
     );
-    this.die.castShadow = true;
-    this.dieRing = new Mesh(new CylinderGeometry(1.5, 1.5, 0.03, 48), new MeshBasicMaterial({ color: COLOURS.yellow, transparent: true }));
+    this.die.castShadow = this.die.receiveShadow = true;
+    ground(this.die, 2.3, DIE / 2);
+    this.dieRing = new Mesh(new RingGeometry(1.62, 1.86, 64).rotateX(-Math.PI / 2), new MeshBasicMaterial({ color: '#c4242a', transparent: true }));
     this.dieRing.visible = false;
     this.board.add(this.die, this.dieRing);
     this.restDie(6);
@@ -164,6 +170,70 @@ export class Table {
     this.resize();
   }
 
+  /** The candle is the only lamp. What little else there is stands for its light coming back off the walls. */
+  private lightRoom(): void {
+    this.scene.add(new HemisphereLight('#ffc692', '#6a3c20', 0.42));
+    const room = new Scene();
+    room.add(new Mesh(new SphereGeometry(40, 24, 16), new MeshBasicMaterial({ color: '#170a04', side: BackSide })));
+    const flame = new Mesh(new SphereGeometry(1.6, 16, 12), new MeshBasicMaterial({ color: new Color(26, 17, 9) }));
+    flame.position.set(-11, 8, -6);
+    room.add(flame);
+    const pmrem = new PMREMGenerator(this.renderer);
+    this.scene.environment = pmrem.fromScene(room, 0.03).texture;
+    pmrem.dispose();
+  }
+
+  /** Photographed wood for the table and frame. The board can be used before it arrives. */
+  private async layTable(canvas: HTMLCanvasElement): Promise<void> {
+    const table = new MeshStandardMaterial({ color: '#3a2012', roughness: 0.78 });
+    const top = new Mesh(new PlaneGeometry(130, 130).rotateX(-Math.PI / 2), table);
+    top.position.y = TABLE_Y;
+    top.receiveShadow = true;
+    const under = new Mesh(new PlaneGeometry(22.6, 22.6).rotateX(-Math.PI / 2), new MeshBasicMaterial({ map: underTexture(), transparent: true, opacity: 0.8, depthWrite: false }));
+    under.position.y = TABLE_Y + 0.012;
+    this.scene.add(top, under);
+
+    const wood = new MeshPhysicalMaterial({ color: '#5a2c18', roughness: 0.44, clearcoat: 0.45, clearcoatRoughness: 0.3 });
+    const [inner, outer] = [7.5, EDGE - 0.05];
+    const rail = new Shape([new Vector2(-outer, -outer), new Vector2(outer, -outer), new Vector2(inner, -inner), new Vector2(-inner, -inner)]);
+    const form = new ExtrudeGeometry(rail, { depth: 0.74, bevelEnabled: true, bevelSize: 0.05, bevelThickness: 0.07, bevelSegments: 3 }).rotateX(-Math.PI / 2);
+    for (let i = 0; i < 4; i++) {
+      const side = new Mesh(form, wood);
+      side.position.y = -0.55;
+      side.rotation.y = (i * Math.PI) / 2;
+      side.receiveShadow = true;
+      this.board.add(side);
+    }
+    // One hidden block casts the frame's shadow on the table. The rails themselves would leave a ragged line on the card.
+    const block = new Mesh(new BoxGeometry(EDGE * 2, 0.56, EDGE * 2), new MeshBasicMaterial({ colorWrite: false, depthWrite: false }));
+    block.position.y = -0.3;
+    block.castShadow = true;
+    this.board.add(block);
+
+    const loader = new TextureLoader();
+    const photo = async (url: string, repeat: number, colour: boolean, turned = false): Promise<Texture> => {
+      const texture = await loader.loadAsync(url);
+      texture.wrapS = texture.wrapT = RepeatWrapping;
+      texture.repeat.set(repeat, repeat);
+      texture.anisotropy = 8;
+      if (turned) texture.rotation = Math.PI / 2;
+      if (colour) texture.colorSpace = SRGBColorSpace;
+      return texture;
+    };
+    try {
+      [table.map, table.normalMap, wood.map, wood.normalMap] = await Promise.all([
+        photo(tableColour, 3.7, true), photo(tableNormal, 3.7, false), photo(frameColour, 0.09, true, true), photo(frameNormal, 0.09, false, true),
+      ]);
+      table.color.set('#e6b58c');
+      wood.color.set('#d9a07c');
+      table.needsUpdate = wood.needsUpdate = true;
+    } catch {
+      // Plain wood colour is a fine fallback on a bad connection.
+    }
+    canvas.classList.add('lit');
+    this.wake();
+  }
+
   /** Turn the board so this player's yard is at the near left. */
   setSeat(seat: Seat): void {
     this.seat = seat;
@@ -173,9 +243,11 @@ export class Table {
   }
 
   /** Screen edges covered by page elements. The board is fitted into what is left. */
-  setInsets(insets: Insets): void {
+  setInsets(insets: Insets, view: View): void {
+    const moved = view !== this.view;
     this.insets = insets;
-    this.resize();
+    this.view = view;
+    this.aim(moved ? 1400 : 320);
   }
 
   /** Jump straight to a position, with no animation. */
@@ -285,7 +357,7 @@ export class Table {
       });
       hit.rotation.x = 0;
     }
-    if (ev.to === 56) this.onBeat('home');
+    if (ev.to === HOME) this.onBeat('home');
     await this.settle();
   }
 
@@ -341,41 +413,104 @@ export class Table {
   }
 
   private resize(): void {
-    const w = innerWidth;
-    const h = innerHeight;
-    this.renderer.setSize(w, h, false);
+    this.renderer.setSize(innerWidth, innerHeight, false);
+    this.aim(0);
+  }
+
+  /** Move the camera to where it should be for this view and the free part of the screen. */
+  private aim(ms: number): void {
+    const to = this.fitPose();
+    if (!this.pose || !ms || this.calm.matches || document.hidden) {
+      this.poseMove = null;
+      this.apply(to);
+    } else {
+      this.poseMove = { from: this.pose, to, start: performance.now(), ms };
+    }
+    this.wake();
+  }
+
+  /** The closest view that keeps the whole board clear of the page's own controls. */
+  private fitPose(): Pose {
+    const [w, h] = [innerWidth, innerHeight];
     const { top, right, bottom, left } = this.insets;
     const room = { w: Math.max(80, w - left - right), h: Math.max(80, h - top - bottom) };
-    this.camera.aspect = w / h;
-    this.camera.clearViewOffset();
-
-    // Steeper on tall screens, where the board is limited by width anyway.
-    const tilt = room.h > room.w ? 1.12 : 0.95;
-    const corners = [-8.2, 8.2].flatMap((x) => [-8.2, 8.2].flatMap((z) => [new Vector3(x, 0.3, z), new Vector3(x, -0.6, z)]));
-    const box = (distance: number) => {
-      this.camera.position.set(0, Math.sin(tilt) * distance, Math.cos(tilt) * distance);
-      this.camera.lookAt(0, 0, 0);
-      this.camera.updateMatrixWorld();
-      this.camera.updateProjectionMatrix();
-      const seen = corners.map((c) => c.clone().project(this.camera));
-      const xs = seen.map((v) => ((v.x + 1) / 2) * w);
-      const ys = seen.map((v) => ((1 - v.y) / 2) * h);
-      return { x0: Math.min(...xs), x1: Math.max(...xs), y0: Math.min(...ys), y1: Math.max(...ys) };
-    };
-    let near = 16;
-    let far = 190;
-    for (let i = 0; i < 24; i++) {
-      const mid = (near + far) / 2;
-      const b = box(mid);
-      if (b.x1 - b.x0 > room.w || b.y1 - b.y0 > room.h) near = mid;
-      else far = mid;
+    const portrait = h > w;
+    const menu = this.view === 'menu';
+    const candle = menu
+      ? new Vector3(portrait ? -4.6 : -6.2, TABLE_Y, -10.4)
+      : portrait ? new Vector3(-3.4, TABLE_Y, -10.2) : new Vector3(-10.9, TABLE_Y, h <= 480 ? 1.8 : -0.6);
+    const size = menu && portrait ? 0.68 : 1;
+    const turn = menu && !portrait ? -0.2 : 0;
+    // Looking down more steeply makes the board taller on screen, so use the tilt that fills the space best.
+    const tilts = menu ? [portrait ? 0.9 : 0.66] : [0.96, 1.02, 1.08, 1.14, 1.2, 1.26];
+    let best: Pose | null = null;
+    let area = 0;
+    for (const tilt of tilts) {
+      const at: Pose = { tilt, turn, distance: 0, dx: 0, dy: 0, candle, size };
+      let [near, far] = [14, 190];
+      for (let i = 0; i < 22; i++) {
+        at.distance = (near + far) / 2;
+        const box = this.outline(at);
+        if (box.x1 - box.x0 > room.w || box.y1 - box.y0 > room.h) near = at.distance;
+        else far = at.distance;
+      }
+      at.distance = far;
+      const box = this.outline(at);
+      const filled = (box.x1 - box.x0) * (box.y1 - box.y0);
+      if (filled <= area) continue;
+      area = filled;
+      // Spare height goes above the board, where the candle stands.
+      const spare = room.h - (box.y1 - box.y0);
+      best = { ...at, dx: left + room.w / 2 - (box.x0 + box.x1) / 2, dy: top + spare * (menu ? 0.9 : portrait ? 0.62 : 0.5) - box.y0 };
     }
-    const b = box(far);
-    const dx = left + room.w / 2 - (b.x0 + b.x1) / 2;
-    const dy = top + room.h / 2 - (b.y0 + b.y1) / 2;
-    this.camera.setViewOffset(w, h, -dx, -dy, w, h);
-    this.wake();
+    if (this.pose) this.apply(this.pose);
+    return best!;
+  }
+
+  /** Screen rectangle the framed board would fill from this pose. */
+  private outline(pose: Pose): { x0: number; x1: number; y0: number; y1: number } {
+    this.place({ ...pose, dx: 0, dy: 0 });
+    const xs: number[] = [];
+    const ys: number[] = [];
+    for (const x of [-EDGE, EDGE]) for (const z of [-EDGE, EDGE]) for (const y of [0.3, -0.6]) {
+      const v = new Vector3(x, y, z).project(this.camera);
+      xs.push(((v.x + 1) / 2) * innerWidth);
+      ys.push(((1 - v.y) / 2) * innerHeight);
+    }
+    return { x0: Math.min(...xs), x1: Math.max(...xs), y0: Math.min(...ys), y1: Math.max(...ys) };
+  }
+
+  private place({ tilt, turn, distance, dx, dy }: Pose): void {
+    const flat = Math.cos(tilt) * distance;
+    this.camera.aspect = innerWidth / innerHeight;
+    this.camera.position.set(Math.sin(turn) * flat, Math.sin(tilt) * distance, Math.cos(turn) * flat);
+    this.camera.lookAt(0, 0, 0);
+    this.camera.setViewOffset(innerWidth, innerHeight, -dx, -dy, innerWidth, innerHeight);
+    this.camera.updateMatrixWorld();
+  }
+
+  private apply(pose: Pose): void {
+    this.pose = pose;
+    this.place(pose);
+    if (!this.candle.position.equals(pose.candle)) {
+      this.candle.position.copy(pose.candle);
+      this.candle.scale.setScalar(pose.size);
+      this.stale = true;
+    }
     this.onView();
+  }
+
+  private stepCamera(now: number): void {
+    if (!this.poseMove) return;
+    const { from, to, start, ms } = this.poseMove;
+    const t = Math.min(1, Math.max(0, (now - start) / ms));
+    const k = glide(t);
+    const mix = (a: number, b: number) => a + (b - a) * k;
+    if (t === 1) this.poseMove = null;
+    this.apply(t === 1 ? to : {
+      tilt: mix(from.tilt, to.tilt), turn: mix(from.turn, to.turn), distance: mix(from.distance, to.distance),
+      dx: mix(from.dx, to.dx), dy: mix(from.dy, to.dy), candle: from.candle.clone().lerp(to.candle, k), size: mix(from.size, to.size),
+    });
   }
 
   private tween(ms: number, step: (t: number) => void): Promise<void> {
@@ -391,24 +526,67 @@ export class Table {
     this.tweens.clear();
   }
 
-  /** Draw a frame, and keep drawing only while something is moving. */
+  /** Ask for another frame. A still table only flickers, so it draws at a slower pace. */
   private wake(): void {
-    this.frame ||= requestAnimationFrame((now) => {
-      this.frame = 0;
+    this.stale = true;
+    this.frame ||= requestAnimationFrame(this.draw);
+  }
+
+  private readonly draw = (now: number): void => {
+    this.frame = 0;
+    const waiting = this.movable.length > 0 || this.dieRing.visible;
+    const busy = this.tweens.size > 0 || this.poseMove !== null || this.stale || (waiting && !this.calm.matches);
+    if (busy || now - this.drawn >= IDLE_FRAME_MS - 4) {
+      if (this.tweens.size || this.poseMove) this.pace(now - this.drawn);
+      this.drawn = now;
       for (const t of this.tweens) {
         const k = Math.min(1, Math.max(0, (now - t.start) / t.ms));
         t.step(k);
         if (k === 1) { this.tweens.delete(t); t.done(); }
       }
-      const waiting = this.movable.length > 0 || this.dieRing.visible;
+      this.stepCamera(now);
       if (waiting && !this.calm.matches) {
         const beat = (Math.sin(now / 190) + 1) / 2;
         for (const i of this.movable) this.pawns[this.seat][i].position.y = beat * 0.22;
-        for (const ring of this.rings) (ring.material as MeshBasicMaterial).opacity = 0.45 + beat * 0.55;
-        (this.dieRing.material as MeshBasicMaterial).opacity = 0.45 + beat * 0.55;
+        for (const ring of this.rings) (ring.material as MeshBasicMaterial).opacity = 0.5 + beat * 0.5;
+        (this.dieRing.material as MeshBasicMaterial).opacity = 0.4 + beat * 0.6;
       }
+      for (const { piece, blot, rest } of this.contacts) {
+        const lift = Math.max(0, piece.position.y - rest);
+        blot.position.set(piece.position.x, 0.012, piece.position.z);
+        blot.scale.setScalar(piece.scale.x * (1 + lift * 0.35));
+        blot.material.opacity = 0.62 / (1 + lift * 2.4);
+      }
+      if (busy) this.renderer.shadowMap.needsUpdate = true;
+      this.stale = false;
+      this.candle.burn(this.calm.matches ? 0 : now / 1000, this.camera);
       this.renderer.render(this.scene, this.camera);
-      if (this.tweens.size || (waiting && !this.calm.matches)) this.wake();
-    });
+    }
+    if (this.calm.matches && !this.tweens.size && !this.poseMove && !this.stale) return;
+    this.frame ||= requestAnimationFrame(this.draw);
+  };
+
+  /** Slower phones get a softer picture rather than a stuttering one. */
+  private pace(ms: number): void {
+    if (ms > 250) return; // came back from a pause
+    this.timings.push(ms);
+    if (this.timings.length < 40) return;
+    const typical = this.timings.sort((a, b) => a - b)[20];
+    this.timings.length = 0;
+    // One slow spell can be anything. Two in a row is the phone.
+    this.slow = typical < 26 ? 0 : this.slow + 1;
+    if (this.slow < 2) return;
+    this.slow = 0;
+    const ratio = this.renderer.getPixelRatio();
+    const { shadow } = this.candle.light;
+    if (ratio > 1.5) this.renderer.setPixelRatio(1.5);
+    else if (shadow.mapSize.x > 512) {
+      shadow.mapSize.set(512, 512);
+      shadow.map?.dispose();
+      shadow.map = null;
+    } else if (ratio > 1) this.renderer.setPixelRatio(ratio > 1.25 ? 1.25 : 1);
+    else return;
+    this.renderer.setSize(innerWidth, innerHeight, false);
+    this.stale = true;
   }
 }
