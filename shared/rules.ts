@@ -70,6 +70,14 @@ export function destination(game: Game, seat: Seat, pawn: number, die: number): 
   return to;
 }
 
+/** The opposing pawn that would be sent back by landing here, if any. */
+export function capturedAt(game: Game, seat: Seat, to: number): number | null {
+  const cell = cellOf(seat, to);
+  if (cell === null || SAFE_CELLS.has(cell)) return null;
+  // A pair would have blocked the move, so at most one pawn is here.
+  return pawnsOn(game, other(seat), cell)[0] ?? null;
+}
+
 /** Pawns the current player may move with the waiting roll. */
 export function legalMoves(game: Game): number[] {
   if (game.phase !== 'move' || game.die === null) return [];
@@ -114,13 +122,8 @@ export function applyMove(game: Game, pawn: number): GameEvent[] {
   const to = destination(game, seat, pawn, die)!;
   game.pawns[seat][pawn] = to;
 
-  let captured: number | null = null;
-  const cell = cellOf(seat, to);
-  if (cell !== null && !SAFE_CELLS.has(cell)) {
-    // A pair would have blocked the move, so at most one pawn is here.
-    captured = pawnsOn(game, foe, cell)[0] ?? null;
-    if (captured !== null) game.pawns[foe][captured] = YARD;
-  }
+  const captured = capturedAt(game, seat, to);
+  if (captured !== null) game.pawns[foe][captured] = YARD;
 
   const events: GameEvent[] = [{ e: 'move', seat, pawn, from, to, captured }];
   if (game.pawns[seat].every((p) => p === HOME)) {

@@ -10,7 +10,8 @@ export type ClientMessage =
   | { t: 'create'; name: string }
   | { t: 'join'; code: string; name: string }
   | { t: 'rejoin'; code: string; token: string }
-  | { t: 'roll' }
+  /** `die` picks the result. Only honoured for the player who created the room. */
+  | { t: 'roll'; die?: number }
   | { t: 'move'; pawn: number }
   | { t: 'again' }
   | { t: 'leave' };
@@ -24,7 +25,8 @@ export interface PlayerView {
 export type ErrorCode = 'name' | 'not-found' | 'full' | 'gone' | 'busy';
 
 export type ServerMessage =
-  | { t: 'joined'; code: string; seat: Seat; token: string }
+  /** `host` is only ever present for the player who created the room. */
+  | { t: 'joined'; code: string; seat: Seat; token: string; host?: true }
   | {
       t: 'update';
       /** What just happened, oldest first. Empty when only the players changed. */

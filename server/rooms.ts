@@ -19,6 +19,8 @@ interface Player {
   token: string;
   conn: Conn | null;
   ready: boolean;
+  /** Created the room. Belongs to the person, so it never passes to a later player. */
+  host: boolean;
 }
 
 interface Room {
@@ -65,7 +67,9 @@ export class Rooms {
     const game = room.game;
     switch (msg.t) {
       case 'roll':
-        if (game?.phase === 'roll' && game.turn === seat) this.roll(room, game);
+        if (game?.phase === 'roll' && game.turn === seat) {
+          this.roll(room, game, room.players[seat]!.host ? msg.die : undefined);
+        }
         return;
       case 'move':
         if (game?.turn === seat && legalMoves(game).includes(msg.pawn)) {
@@ -112,7 +116,7 @@ export class Rooms {
       emptySince: null,
     };
     this.rooms.set(room.code, room);
-    this.sit(conn, room, 0, name);
+    this.sit(conn, room, 0, name, true);
   }
 
   private join(conn: Conn, rawCode: unknown, rawName: unknown): void {
@@ -123,7 +127,7 @@ export class Rooms {
     const seat = room.players.indexOf(null);
     if (seat === -1 || room.game || this.where.get(conn)?.room === room) return this.fail(conn, 'full');
     this.leave(conn);
-    this.sit(conn, room, seat as Seat, name);
+    this.sit(conn, room, seat as Seat, name, false);
   }
 
   private rejoin(conn: Conn, rawCode: unknown, token: unknown): void {
@@ -140,8 +144,8 @@ export class Rooms {
     this.broadcast(room);
   }
 
-  private sit(conn: Conn, room: Room, seat: Seat, name: string): void {
-    const player: Player = { name, token: randomUUID(), conn: null, ready: true };
+  private sit(conn: Conn, room: Room, seat: Seat, name: string, host: boolean): void {
+    const player: Player = { name, token: randomUUID(), conn: null, ready: true, host };
     room.players[seat] = player;
     this.attach(conn, room, seat, player);
     if (!this.startIfReady(room)) this.broadcast(room);
@@ -151,7 +155,7 @@ export class Rooms {
     player.conn = conn;
     room.emptySince = null;
     this.where.set(conn, { room, seat });
-    conn.send({ t: 'joined', code: room.code, seat, token: player.token });
+    conn.send({ t: 'joined', code: room.code, seat, token: player.token, ...(player.host && { host: true }) });
   }
 
   private startIfReady(room: Room): boolean {
@@ -191,8 +195,9 @@ export class Rooms {
     }
   }
 
-  private roll(room: Room, game: Game): void {
-    const events = applyRoll(game, this.rollDie());
+  private roll(room: Room, game: Game, chosen?: unknown): void {
+    const picked = [1, 2, 3, 4, 5, 6].find((n) => n === chosen);
+    const events = applyRoll(game, picked ?? this.rollDie());
     // Don't ask when every legal pawn would make the same move.
     const moves = legalMoves(game);
     if (new Set(moves.map((i) => game.pawns[game.turn][i])).size === 1) {

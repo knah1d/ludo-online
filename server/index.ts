@@ -1,10 +1,11 @@
 import { createReadStream } from 'node:fs';
-import { stat } from 'node:fs/promises';
-import { createServer } from 'node:http';
+import { readFile, stat } from 'node:fs/promises';
+import { createServer, type IncomingMessage } from 'node:http';
 import { networkInterfaces } from 'node:os';
 import { extname, join, normalize, sep } from 'node:path';
 import { WebSocketServer, type WebSocket } from 'ws';
 import type { ClientMessage } from '../shared/protocol.ts';
+import { previewTags } from './preview.ts';
 import { Rooms, type Conn } from './rooms.ts';
 
 const PORT = Number(process.env.PORT ?? 3000);
@@ -14,14 +15,28 @@ const TYPES: Record<string, string> = {
   '.js': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.svg': 'image/svg+xml',
+  '.jpg': 'image/jpeg',
   '.woff': 'font/woff',
   '.woff2': 'font/woff2',
 };
 
+/** Chat apps need full addresses in link previews, so those tags are added per request. */
+async function page(req: IncomingMessage, room: string | null): Promise<string> {
+  const proto = String(req.headers['x-forwarded-proto'] ?? 'http').split(',')[0].trim();
+  const html = await readFile(join(DIST, 'index.html'), 'utf8');
+  return html.replace('</head>', `${previewTags(proto, req.headers.host, room)}</head>`);
+}
+
 const http = createServer(async (req, res) => {
   try {
-    const path = decodeURIComponent(new URL(req.url ?? '/', 'http://x').pathname);
-    const file = normalize(join(DIST, path === '/' ? 'index.html' : path));
+    const url = new URL(req.url ?? '/', 'http://x');
+    const path = decodeURIComponent(url.pathname);
+    if (path === '/' || path === '/index.html') {
+      const html = await page(req, url.searchParams.get('room'));
+      res.writeHead(200, { 'content-type': TYPES['.html'], 'cache-control': 'no-cache' }).end(html);
+      return;
+    }
+    const file = normalize(join(DIST, path));
     if (!file.startsWith(DIST + sep) || !(await stat(file)).isFile()) throw new Error('not found');
     res.writeHead(200, {
       'content-type': TYPES[extname(file)] ?? 'application/octet-stream',

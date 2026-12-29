@@ -87,6 +87,97 @@ test('out of turn and illegal actions are ignored', () => {
   assert.equal(room.game!.phase, 'move');
 });
 
+/** Puts the turn on one player, with a pawn out so that any roll can be used. */
+function giveTurn(room: ReturnType<typeof match>['room'], seat: Seat) {
+  Object.assign(room.game!, { turn: seat, phase: 'roll', sixes: 0, die: null });
+  room.game!.pawns = [[10, -1, -1, -1], [10, -1, -1, -1]];
+}
+
+test('the host can choose their own roll', () => {
+  const { a, room } = match();
+  for (const die of [1, 2, 3, 4, 5]) {
+    giveTurn(room, 0);
+    dice = [6];
+    rooms.handle(a, { t: 'roll', die });
+    assert.deepEqual(a.last('update').events[0], { e: 'roll', seat: 0, die });
+  }
+  giveTurn(room, 0);
+  dice = [4];
+  rooms.handle(a, { t: 'roll' });
+  assert.equal(room.game!.pawns[0][0], 14);
+});
+
+test('nobody else can choose a roll, on either turn', () => {
+  const { a, b, room } = match();
+  giveTurn(room, 1);
+  dice = [2];
+  rooms.handle(a, { t: 'roll', die: 5 }); // the host, on the friend's turn
+  assert.equal(room.game!.pawns[1][0], 10);
+  rooms.handle(b, { t: 'roll', die: 5 });
+  assert.equal(room.game!.pawns[1][0], 12);
+});
+
+test('nonsense choices fall back to a random roll', () => {
+  const { a, room } = match();
+  for (const die of [0, 7, 2.5, '5', null, {}, NaN]) {
+    giveTurn(room, 0);
+    dice = [3];
+    rooms.handle(a, { t: 'roll', die } as never);
+    assert.equal(room.game!.pawns[0][0], 13);
+  }
+});
+
+test('a third chosen six is still void, and a timeout is still random', () => {
+  const { a, room } = match();
+  giveTurn(room, 0);
+  for (let i = 0; i < 2; i++) {
+    rooms.handle(a, { t: 'roll', die: 6 });
+    rooms.handle(a, { t: 'move', pawn: 0 });
+  }
+  rooms.handle(a, { t: 'roll', die: 6 });
+  assert.equal(a.last('update').events.at(-1)!.e, 'void');
+  assert.deepEqual([room.game!.turn, room.game!.pawns[0][0]], [1, 22]);
+  giveTurn(room, 0);
+  rooms.handle(a, { t: 'roll', die: 1 }); // restarts the clock for the friend
+  giveTurn(room, 0);
+  dice = [3];
+  mock.timers.tick(30_000);
+  assert.equal(room.game!.pawns[0][0], 13);
+});
+
+test('the friend is sent nothing that reveals a chosen roll', () => {
+  const { a, b, room } = match();
+  assert.equal(a.last('joined').host, true);
+  assert.ok(!('host' in b.last('joined')));
+  giveTurn(room, 0);
+  rooms.handle(a, { t: 'roll', die: 4 });
+  const chosen = b.last('update');
+  giveTurn(room, 0);
+  dice = [4];
+  rooms.handle(a, { t: 'roll' });
+  assert.deepEqual(b.last('update'), chosen);
+  assert.ok(!/host|chosen|picked|manual/i.test(JSON.stringify(b.log)));
+});
+
+test('dice control stays with the host after a rejoin and never passes on', () => {
+  const { a, b, code, room } = match();
+  rooms.drop(a);
+  const back = new Client();
+  rooms.handle(back, { t: 'rejoin', code, token: a.last('joined').token });
+  assert.equal(back.last('joined').host, true);
+
+  rooms.handle(back, { t: 'leave' });
+  rooms.handle(b, { t: 'again' });
+  const c = new Client();
+  rooms.handle(c, { t: 'join', code, name: 'Chandra' }); // now in the host's old seat
+  assert.equal(c.last('joined').seat, 0);
+  assert.ok(!('host' in c.last('joined')));
+  giveTurn(room, 0);
+  dice = [2];
+  rooms.handle(c, { t: 'roll', die: 5 });
+  assert.equal(room.game!.pawns[0][0], 12);
+});
+
 test('a forced move is played without asking', () => {
   const { room, current } = match();
   const seat = room.game!.turn;
