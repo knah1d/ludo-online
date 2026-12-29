@@ -1,14 +1,17 @@
 import {
-  BoxGeometry, CylinderGeometry, DirectionalLight, Group, HemisphereLight, LatheGeometry, Mesh, MeshBasicMaterial,
+  BoxGeometry, CircleGeometry, CylinderGeometry, type BufferGeometry, DirectionalLight, Group, HemisphereLight, LatheGeometry, Mesh, MeshBasicMaterial,
   MeshStandardMaterial, PCFSoftShadowMap, PerspectiveCamera, PlaneGeometry, PMREMGenerator, Quaternion, RingGeometry,
   Scene, SRGBColorSpace, Vector2, Vector3, WebGLRenderer, Color,
 } from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { newGame, other, YARD, type GameEvent, type Seat } from '../shared/rules.ts';
 import { layout, spotOf, TRAY, type Placement, type Spot } from './board.ts';
 import { boardTexture, clothTexture, COLOURS, pipTexture, woodTexture } from './textures.ts';
 
+/** Where a pawn could go: every square it passes, ending where it lands. */
+export interface Route { pawn: number; path: Spot[]; captures: boolean }
 export interface Insets { top: number; right: number; bottom: number; left: number }
 type Pawns = [number[], number[]];
 type Move = Extract<GameEvent, { e: 'move' }>;
@@ -37,6 +40,10 @@ export class Table {
   private readonly board = new Group();
   private readonly pawns: [Group[], Group[]] = [[], []];
   private readonly rings: Mesh[] = [];
+  /** Dots along each possible route, and a marker where it lands. */
+  private readonly steps: Mesh[] = [];
+  private readonly landings: Mesh[] = [];
+  private readonly targets: Mesh[] = [];
   private readonly die: Mesh;
   private readonly dieRing: Mesh;
   private readonly tweens = new Set<{ start: number; ms: number; step(t: number): void; done(): void }>();
@@ -120,6 +127,21 @@ export class Table {
       this.board.add(ring);
     }
 
+    const flatMark = (shape: BufferGeometry, opacity: number, list: Mesh[], count: number) => {
+      const paint = new MeshBasicMaterial({ color: COLOURS.ink, transparent: true, opacity });
+      for (let i = 0; i < count; i++) {
+        const mark = new Mesh(shape, paint);
+        mark.visible = false;
+        list.push(mark);
+        this.board.add(mark);
+      }
+    };
+    flatMark(new CircleGeometry(0.09, 16).rotateX(-Math.PI / 2), 0.55, this.steps, 24);
+    flatMark(new CircleGeometry(0.24, 28).rotateX(-Math.PI / 2), 0.8, this.landings, 4);
+    // A capture is a cross-hair around the pawn that would be sent back.
+    const arc = (i: number) => new RingGeometry(0.4, 0.58, 10, 1, (i * Math.PI) / 2 + 0.3, Math.PI / 2 - 0.6).rotateX(-Math.PI / 2);
+    flatMark(mergeGeometries([0, 1, 2, 3].map(arc)), 1, this.targets, 4);
+
     this.die = new Mesh(
       new RoundedBoxGeometry(DIE, DIE, DIE, 4, 0.2),
       FACES.map((n) => new MeshStandardMaterial({ map: pipTexture(n), roughness: 0.3 })),
@@ -167,8 +189,19 @@ export class Table {
     this.wake();
   }
 
-  highlight(pawns: number[], die: boolean): void {
+  highlight(routes: Route[], die: boolean): void {
+    const pawns = routes.map((r) => r.pawn);
     this.movable = pawns;
+    const show = (mark: Mesh, spot: Spot, y: number) => {
+      mark.position.copy(at(spot, y));
+      mark.visible = true;
+    };
+    for (const mark of [...this.steps, ...this.landings, ...this.targets]) mark.visible = false;
+    const dots = this.steps.values();
+    routes.forEach(({ path, captures }, i) => {
+      for (const spot of path.slice(0, -1)) show(dots.next().value!, spot, 0.015);
+      show((captures ? this.targets : this.landings)[i], path.at(-1)!, 0.02);
+    });
     this.rings.forEach((ring, i) => {
       ring.visible = pawns.includes(i);
       if (!ring.visible) return;

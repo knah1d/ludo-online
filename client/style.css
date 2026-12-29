@@ -90,7 +90,7 @@ button:disabled { cursor: default; opacity: .5; }
 .main:active:not(:disabled) { translate: 0 3px; box-shadow: 0 1px 0 var(--red-deep); }
 .second { border: 2px solid var(--ink); }
 .plain { min-height: 44px; text-decoration: underline; text-underline-offset: 4px; }
-#cancel { justify-self: center; }
+#cancel, #own-room { justify-self: center; }
 @media (hover: hover) {
   .main:hover:not(:disabled) { background: #d8323c; }
   .second:hover { background: #f1e5c8; }
@@ -122,13 +122,16 @@ button:disabled { cursor: default; opacity: .5; }
 .plate div { min-width: 0; }
 .who { display: block; font-size: 20px; line-height: 1.2; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sub { display: block; font-size: 15px; line-height: 1.2; color: var(--soft); }
-.chip { flex: none; width: 34px; height: 34px; border-radius: 50%; background: var(--seat); box-shadow: inset 0 0 0 4px rgb(255 255 255 / .35); }
+.chip { display: grid; place-content: center; color: var(--on-seat); font: 700 20px/1 'Baloo Da 2', sans-serif; flex: none; width: 34px; height: 34px; border-radius: 50%; background: var(--seat); box-shadow: inset 0 0 0 4px rgb(255 255 255 / .35); }
 [data-seat='0'] { --seat: var(--red); --seat-deep: var(--red-deep); --on-seat: #fff; }
 [data-seat='1'] { --seat: var(--yellow); --seat-deep: var(--yellow-deep); --on-seat: var(--ink); }
 .clock { position: absolute; left: 0; bottom: 0; width: 100%; height: 5px; background: var(--seat); transform-origin: left; transform: scaleX(0); }
+.plate.late .chip { animation: late .5s ease-in-out infinite alternate; box-shadow: none; }
+@keyframes late { to { scale: 1.18; } }
 .foe { right: 28px; top: 28px; }
 .me { left: 28px; bottom: 28px; }
-.tools { position: absolute; left: 28px; top: 28px; display: flex; gap: 8px; }
+.tools { position: absolute; left: 28px; top: 28px; display: flex; flex-wrap: wrap; gap: 8px; max-width: 232px; }
+.tool[aria-pressed='true'] { background: var(--paper); color: var(--ink); }
 .tool { min-height: 44px; padding: 0 16px; font-size: 16px; color: var(--paper); background: rgb(23 26 61 / .8); border: 2px solid rgb(251 243 226 / .4); }
 #roll {
   position: absolute;
@@ -144,6 +147,31 @@ button:disabled { cursor: default; opacity: .5; }
 }
 #roll:active:not(:disabled) { translate: 0 4px; box-shadow: 0 1px 0 var(--seat-deep); }
 #roll:disabled { opacity: 1; background: #4b4d74; color: #d5d2dd; box-shadow: none; }
+#roll:not(:disabled) { animation: ready 1s ease-in-out infinite alternate; }
+@keyframes ready { to { box-shadow: 0 5px 0 var(--seat-deep), 0 0 0 7px color-mix(in srgb, var(--seat) 45%, transparent); } }
+#picker { position: absolute; right: 28px; bottom: 116px; width: 168px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; pointer-events: auto; }
+#picker button { min-height: 0; height: 50px; padding: 0; background: #fffaf0; box-shadow: 0 3px 0 #b9ad92; }
+#picker svg { display: block; height: 42px; margin: auto; fill: var(--ink); }
+#picker .ends { position: relative; background: #e9c9c4; }
+#picker .ends::after { content: 'Ends turn'; position: absolute; inset: auto 0 1px; font: 600 11px/1 'Hind Siliguri', sans-serif; }
+#picker .ends svg { height: 34px; margin-top: 0; }
+#picker button:disabled { opacity: 1; background: #8f8ea3; box-shadow: none; }
+#banner {
+  position: absolute;
+  left: 50%;
+  top: 45%;
+  translate: -50% -50%;
+  max-width: calc(100vw - 32px);
+  padding: 12px 34px 8px;
+  border-radius: 18px;
+  background: var(--seat);
+  color: var(--on-seat);
+  font: 700 38px/1.2 'Baloo Da 2', sans-serif;
+  text-align: center;
+  box-shadow: 0 10px 34px rgb(8 9 30 / .5);
+  opacity: 0;
+}
+@media (prefers-reduced-motion: reduce) { #roll:not(:disabled), .plate.late .chip { animation: none; } }
 #say {
   position: absolute;
   left: 28px;
@@ -176,11 +204,15 @@ dialog::backdrop { background: rgb(12 14 40 / .55); }
   .me { left: 12px; bottom: max(16px, env(safe-area-inset-bottom)); }
   #roll { right: 12px; bottom: max(16px, env(safe-area-inset-bottom)); width: calc(100vw - min(200px, 50vw) - 36px); max-width: 200px; height: 62px; }
   #say { left: 16px; right: 16px; width: auto; bottom: 92px; text-align: center; }
+  #picker { left: 12px; right: 12px; bottom: 92px; width: auto; grid-template-columns: repeat(6, 1fr); }
+  .picking #say { bottom: 150px; }
 }
 @media (orientation: landscape) and (max-height: 480px) {
   .plate, #say { width: 168px; }
   .foe { right: 12px; top: 12px; } .me, #say { left: 12px; } .me { bottom: 12px; } #say { bottom: 88px; font-size: 16px; }
   .tools { left: 12px; top: 12px; } .tool { padding: 0 10px; }
   #roll { right: 12px; bottom: 12px; width: 140px; height: 60px; }
+  #picker { right: 12px; bottom: 84px; width: 140px; gap: 6px; } #picker button { height: 44px; }
+  .tools { max-width: 176px; }
   .panel { padding: 20px 24px; gap: 8px; }
 }

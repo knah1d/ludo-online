@@ -17,7 +17,7 @@
       <h1>Chhokka</h1>
       <span id="link" class="link" role="status">Connecting</span>
     </header>
-    <p class="lead">Ludo for two friends, each on their own phone.</p>
+    <p class="lead" id="lead"></p>
     <div id="resume" class="resume" hidden>
       <span>You have a seat in <b id="resume-code"></b></span>
       <button type="button" id="resume-go" class="plain">Return</button>
@@ -25,8 +25,9 @@
     <form id="create-form">
       <label for="name">Your name</label>
       <input id="name" maxlength="16" autocomplete="nickname" placeholder="Enter a nickname">
-      <button class="main" id="create">Create room</button>
+      <button class="main" id="create"></button>
     </form>
+    <button type="button" class="plain" id="own-room" hidden>Start my own room instead</button>
     <form id="join-form">
       <label for="code">Have a code?</label>
       <div class="row">
@@ -54,10 +55,13 @@
     <div class="tools">
       <button type="button" id="mute" class="tool"></button>
       <button type="button" id="quit" class="tool">Leave</button>
+      <button type="button" id="dice-control" class="tool" aria-pressed="false" hidden>Dice control</button>
     </div>
     <p id="say" role="status"></p>
     <div class="plate me" id="me"><span class="chip"></span><div><b class="who"></b><span class="sub"></span></div><i class="clock"></i></div>
     <button type="button" id="roll">Roll</button>
+    <div id="picker" role="group" aria-label="Choose your roll" hidden></div>
+    <p id="banner" aria-hidden="true"></p>
     <div id="pawn-keys"></div>
   </section>
 

@@ -1,5 +1,5 @@
 /** Short wooden knocks and chimes, generated in the browser. */
-export type Sound = 'hop' | 'knock' | 'capture' | 'home' | 'turn' | 'win' | 'lose';
+export type Sound = 'hop' | 'knock' | 'capture' | 'home' | 'turn' | 'tick' | 'win' | 'lose';
 
 const KEY = 'ludo-muted';
 let muted = localStorage.getItem(KEY) === '1';
@@ -41,6 +41,7 @@ export function play(sound: Sound): void {
     case 'capture': tone(420, 0, 0.35, 0.25, 'sawtooth', 70); return tone(120, 0.02, 0.2, 0.35, 'triangle', 50);
     case 'home': return [660, 880, 1320].forEach((f, i) => tone(f, i * 0.09, 0.35, 0.16));
     case 'turn': return tone(740, 0, 0.16, 0.1);
+    case 'tick': return tone(980, 0, 0.05, 0.08, 'square');
     case 'win': return [523, 659, 784, 1047, 1319].forEach((f, i) => tone(f, i * 0.12, 0.5, 0.18));
     case 'lose': return [440, 370, 294].forEach((f, i) => tone(f, i * 0.18, 0.5, 0.14));
   }

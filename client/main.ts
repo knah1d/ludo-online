@@ -4,10 +4,12 @@ import '@fontsource/hind-siliguri/latin-400.css';
 import '@fontsource/hind-siliguri/latin-500.css';
 import '@fontsource/hind-siliguri/latin-600.css';
 import './style.css';
+import { spotOf } from './board.ts';
+import { PIPS } from './textures.ts';
 import { CODE_ALPHABET, CODE_LENGTH, TURN_MS, type ErrorCode, type ServerMessage } from '../shared/protocol.ts';
-import { HOME, legalMoves, newGame, other, type GameEvent, type Seat } from '../shared/rules.ts';
+import { capturedAt, destination, HOME, legalMoves, newGame, other, YARD, type Game, type GameEvent, type Seat } from '../shared/rules.ts';
 import { Net, session } from './net.ts';
-import { Table } from './scene.ts';
+import { Table, type Route } from './scene.ts';
 import { isMuted, play, toggleMute } from './sound.ts';
 
 type Update = Extract<ServerMessage, { t: 'update' }>;
@@ -39,6 +41,10 @@ const net = new Net();
 
 let mySeat: Seat = 0;
 let roomCode = '';
+/** We created this room, so we may choose our own rolls. */
+let isHost = false;
+/** Room code from an invite link, until it is used or turned down. */
+let invite: string | null = null;
 let online = false;
 let latest: Update | null = null;
 /** Messages are played one at a time, so animations never overlap. */
@@ -59,8 +65,11 @@ function show(screen: Screen): void {
     table.highlight([], false);
     table.setSeat(0);
     table.snap(newGame(0).pawns, 0);
+    stopCountdown();
+    document.title = TITLE;
   }
-  if (screen === 'home') showResume();
+  if (screen === 'home') drawHome();
+  void stayAwake();
   fit();
 }
 
@@ -69,7 +78,7 @@ function fit(): void {
   const screen = document.body.dataset.screen as Screen;
   const portrait = innerHeight > innerWidth;
   if (screen === 'game') {
-    if (portrait) return table.setInsets({ top: 92, bottom: 132, left: 6, right: 6 });
+    if (portrait) return table.setInsets({ top: isHost ? 124 : 92, bottom: controlOn() ? 192 : 132, left: 6, right: 6 });
     const side = innerHeight <= 480 ? 190 : 270;
     return table.setInsets({ top: 14, bottom: 14, left: side, right: side });
   }
@@ -80,7 +89,13 @@ function fit(): void {
   table.setInsets({ top: 40, bottom: 40, left: panel.right + 30, right: 40 });
 }
 
-function showResume(): void {
+function drawHome(): void {
+  $('lead').textContent = invite
+    ? `Your friend is waiting in room ${invite}.`
+    : 'Ludo for two friends, each on their own phone.';
+  $('create').textContent = invite ? `Join room ${invite}` : 'Create room';
+  $('join-form').hidden = invite !== null;
+  $('own-room').hidden = invite === null;
   const last = session.tab() ? null : session.lastUsed();
   $('resume').hidden = !last;
   $('resume-code').textContent = last?.code ?? '';
@@ -96,7 +111,9 @@ function toHome(message = ''): void {
   queue.length = 0;
   latest = null;
   session.clear();
-  history.replaceState(null, '', '/');
+  isHost = false;
+  setControl(false);
+  if (!invite) history.replaceState(null, '', '/');
   show('home');
   fail(message);
 }
@@ -125,7 +142,13 @@ function describe(ev: GameEvent): string {
 }
 
 async function perform(ev: GameEvent): Promise<void> {
-  if (ev.e === 'start') table.snap(newGame(0).pawns, ev.seat);
+  if (ev.e === 'start') {
+    table.snap(newGame(0).pawns, ev.seat);
+    play('home');
+    announce(describe(ev), ev.seat);
+    wasMyTurn = ev.seat === mySeat;
+    if (wasMyTurn) buzz(80);
+  }
   if (ev.e === 'roll') {
     say('');
     await table.roll(ev.seat, ev.die);
@@ -171,23 +194,36 @@ async function settle(update: Update): Promise<void> {
   const myTurn = game.turn === mySeat && game.phase !== 'over' && online;
   const moves = myTurn ? legalMoves(game) : [];
   const canRoll = myTurn && game.phase === 'roll';
-  if (canRoll && rollButton.disabled) play('turn');
+  if (canRoll && rollButton.disabled) {
+    play('turn');
+    if (!wasMyTurn) {
+      announce('Your turn', mySeat);
+      buzz(80);
+    }
+  }
+  if (online) wasMyTurn = myTurn;
+  document.title = myTurn ? `Your turn. ${TITLE}` : TITLE;
   rollButton.disabled = !canRoll;
-  table.highlight(moves, canRoll);
-  drawPawnKeys(moves);
-  if (moves.length) say(`You rolled ${game.die}. Pick a pawn`);
+  drawPicker(canRoll, game.sixes === 2);
+  const routes = moves.map((pawn) => routeOf(game, pawn));
+  table.highlight(routes, canRoll);
+  drawPawnKeys(routes);
+  if (moves.length) say(`You rolled ${game.die}. ${routes.some((r) => r.captures) ? 'You can capture' : 'Pick a pawn'}`);
   if (game.phase === 'over') showResult(update);
 }
 
 /** No input while pieces are moving. */
 function lock(): void {
   rollButton.disabled = true;
+  drawPicker(false, false);
+  stopCountdown();
   table.highlight([], false);
   drawPawnKeys([]);
 }
 
 function drawPlates(update: Update): void {
   const game = update.game!;
+  stopCountdown();
   for (const [id, seat] of [['me', mySeat], ['foe', other(mySeat)]] as const) {
     const plate = $(id);
     const player = update.players[seat];
@@ -205,6 +241,7 @@ function drawPlates(update: Update): void {
         [{ transform: `scaleX(${Math.max(0, left / TURN_MS)})` }, { transform: 'scaleX(0)' }],
         { duration: Math.max(1, left) },
       );
+      startCountdown(plate, performance.now() + left);
     }
   }
   rollButton.dataset.seat = String(mySeat);
@@ -212,12 +249,12 @@ function drawPlates(update: Update): void {
 const arrived = new WeakMap<Update, number>();
 
 /** Invisible buttons over the movable pawns, for keyboards and screen readers. */
-function drawPawnKeys(moves: number[]): void {
-  $('pawn-keys').replaceChildren(...moves.map((pawn) => {
+function drawPawnKeys(routes: Route[]): void {
+  $('pawn-keys').replaceChildren(...routes.map(({ pawn, captures }) => {
     const button = document.createElement('button');
     const steps = latest!.game!.pawns[mySeat][pawn];
     button.dataset.pawn = String(pawn);
-    button.setAttribute('aria-label', steps < 0 ? `Bring out pawn ${pawn + 1}` : `Move pawn ${pawn + 1}, ${steps} squares along`);
+    button.setAttribute('aria-label', steps < 0 ? `Bring out pawn ${pawn + 1}` : `Move pawn ${pawn + 1}, ${steps} squares along${captures ? ', captures' : ''}`);
     button.onclick = () => choose(pawn);
     return button;
   }));
@@ -248,10 +285,125 @@ function showResult({ game, players }: Update): void {
   if (!result.open) result.showModal();
 }
 
-function roll(): void {
+function routeOf(game: Game, pawn: number): Route {
+  const from = game.pawns[mySeat][pawn];
+  const to = destination(game, mySeat, pawn, game.die!)!;
+  const steps = from === YARD ? [to] : Array.from({ length: to - from }, (_, i) => from + 1 + i);
+  return { pawn, path: steps.map((p) => spotOf(mySeat, pawn, p)), captures: capturedAt(game, mySeat, to) !== null };
+}
+
+/** Rolls the die. Only the host's picker passes a number. */
+function roll(die?: number): void {
   if (rollButton.disabled) return;
   lock();
-  net.send({ t: 'roll' });
+  net.send(die ? { t: 'roll', die } : { t: 'roll' });
+}
+
+// ---------- Turn cues ----------
+
+const TITLE = document.title;
+let wasMyTurn = false;
+
+/** A short banner over the board, in the colour of whoever it is about. */
+function announce(text: string, seat: Seat): void {
+  const banner = $('banner');
+  banner.textContent = text;
+  banner.dataset.seat = String(seat);
+  for (const a of banner.getAnimations()) a.cancel();
+  banner.animate(
+    [
+      { opacity: 0, scale: 0.8 }, { opacity: 1, scale: 1, offset: 0.12 },
+      { opacity: 1, scale: 1, offset: 0.8 }, { opacity: 0, scale: 1 },
+    ],
+    { duration: 1300, easing: 'ease-out' },
+  );
+}
+
+const buzz = (pattern: number | number[]) => { if (!isMuted()) navigator.vibrate?.(pattern); };
+
+let countdown = 0;
+/** Counts down the last five seconds on the player's own plate. */
+function startCountdown(plate: HTMLElement, end: number): void {
+  const chip = plate.querySelector('.chip')!;
+  const tick = () => {
+    const left = Math.ceil((end - performance.now()) / 1000);
+    if (left > 5) {
+      countdown = window.setTimeout(tick, end - performance.now() - 5000);
+      return;
+    }
+    if (left <= 0) return;
+    plate.classList.add('late');
+    chip.textContent = String(left);
+    if (plate.id === 'me') {
+      play('tick');
+      if (left === 5) buzz([60, 60, 60]);
+    }
+    countdown = window.setTimeout(tick, Math.max(50, end - performance.now() - (left - 1) * 1000));
+  };
+  tick();
+}
+
+function stopCountdown(): void {
+  clearTimeout(countdown);
+  for (const id of ['me', 'foe']) {
+    $(id).classList.remove('late');
+    $(id).querySelector('.chip')!.textContent = '';
+  }
+}
+
+/** Keep a phone from dimming in the middle of a match. Needs HTTPS, and is optional everywhere. */
+let wakeLock: WakeLockSentinel | null = null;
+async function stayAwake(): Promise<void> {
+  const wanted = document.body.dataset.screen !== 'home' && !document.hidden;
+  if (!wanted) {
+    void wakeLock?.release();
+    wakeLock = null;
+  } else if (!wakeLock || wakeLock.released) {
+    wakeLock = (await navigator.wakeLock?.request('screen').catch(() => null)) ?? null;
+  }
+}
+
+// ---------- Dice control (room creator only) ----------
+
+const CONTROL_KEY = 'ludo-dice-control';
+const controlOn = () => isHost && sessionStorage.getItem(CONTROL_KEY) === '1';
+
+function setControl(on: boolean): void {
+  if (on) sessionStorage.setItem(CONTROL_KEY, '1');
+  else sessionStorage.removeItem(CONTROL_KEY);
+  drawControl();
+}
+
+function drawControl(): void {
+  const on = controlOn();
+  $('dice-control').hidden = !isHost;
+  $('dice-control').setAttribute('aria-pressed', String(on));
+  $('picker').hidden = !on;
+  $('game').classList.toggle('picking', on);
+}
+
+function drawPicker(enabled: boolean, thirdSix: boolean): void {
+  for (const face of $('picker').children as Iterable<HTMLButtonElement>) {
+    const ends = thirdSix && face.dataset.die === '6';
+    face.disabled = !enabled;
+    face.classList.toggle('ends', ends);
+    face.setAttribute('aria-label', `Roll ${face.dataset.die}${ends ? ', ends your turn' : ''}`);
+  }
+}
+
+/** Built only for the host, so the other player's page has no trace of it. */
+function buildPicker(): void {
+  if (!isHost || $('picker').childElementCount) return;
+  for (const [die, pips] of Object.entries(PIPS)) {
+    const face = document.createElement('button');
+    face.type = 'button';
+    face.dataset.die = die;
+    const dots = pips.map(([x, y]) => `<circle cx="${20 + x * 9}" cy="${20 + y * 9}" r="3.8"/>`).join('');
+    face.innerHTML = `<svg viewBox="0 0 40 40" aria-hidden="true">${dots}</svg>`;
+    face.onclick = () => roll(Number(die));
+    $('picker').append(face);
+  }
+  drawPicker(false, false);
 }
 
 function choose(pawn: number): void {
@@ -291,13 +443,17 @@ net.onMessage = (msg) => {
   if (msg.t === 'error') {
     if (msg.code === 'gone') {
       localStorage.removeItem('ludo-session');
-      toHome(ERRORS.gone);
+      toHome(invite ? '' : ERRORS.gone);
     } else fail(ERRORS[msg.code]);
     return;
   }
   if (msg.t === 'joined') {
     mySeat = msg.seat;
     roomCode = msg.code;
+    isHost = msg.host === true;
+    invite = null;
+    buildPicker();
+    drawControl();
     session.save({ code: msg.code, token: msg.token });
     fail('');
     return;
@@ -327,7 +483,8 @@ net.onMessage = (msg) => {
 // ---------- Controls ----------
 
 nameInput.value = localStorage.getItem('ludo-name') ?? '';
-codeInput.value = (new URLSearchParams(location.search).get('room') ?? '').toUpperCase().slice(0, CODE_LENGTH);
+const linked = (new URLSearchParams(location.search).get('room') ?? '').toUpperCase();
+if (linked.length === CODE_LENGTH && [...linked].every((c) => CODE_ALPHABET.includes(c))) invite = linked;
 
 function myName(): string | null {
   const name = nameInput.value.trim();
@@ -343,7 +500,15 @@ function myName(): string | null {
 $('create-form').onsubmit = (ev) => {
   ev.preventDefault();
   const name = myName();
-  if (name) net.send({ t: 'create', name });
+  if (name) net.send(invite ? { t: 'join', code: invite, name } : { t: 'create', name });
+};
+$('own-room').onclick = () => {
+  invite = null;
+  history.replaceState(null, '', '/');
+  fail('');
+  drawHome();
+  fit();
+  nameInput.focus();
 };
 $('join-form').onsubmit = (ev) => {
   ev.preventDefault();
@@ -392,8 +557,16 @@ $('share').onclick = async () => {
 };
 $('cancel').onclick = leave;
 
-rollButton.onclick = roll;
-table.onDie = roll;
+rollButton.onclick = () => roll();
+table.onDie = () => roll();
+$('dice-control').onclick = () => {
+  setControl(!controlOn());
+  fit();
+};
+addEventListener('keydown', (ev) => {
+  const typing = ev.target instanceof HTMLInputElement || ev.ctrlKey || ev.metaKey || ev.altKey;
+  if (controlOn() && !typing && !confirmBox.open && /^[1-6]$/.test(ev.key)) roll(Number(ev.key));
+});
 table.onPawn = choose;
 table.onBeat = play;
 table.onView = placePawnKeys;
@@ -409,7 +582,10 @@ againButton.onclick = () => net.send({ t: 'again' });
 result.oncancel = (ev) => ev.preventDefault();
 
 addEventListener('resize', fit);
-document.addEventListener('visibilitychange', () => { if (!document.hidden) net.connect(); });
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) net.connect();
+  void stayAwake();
+});
 void document.fonts.ready.then(fit);
 
 net.onStatus(false);

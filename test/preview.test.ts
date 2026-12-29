@@ -10,7 +10,7 @@ test('an invite link names the room and uses full addresses', () => {
 
 test('request values cannot inject markup', () => {
   const tags = previewTags('javascript:', 'a.com', '"><script>');
-  assert.ok(!tags.includes('script'));
+  assert.ok(!/<script|javascript|"">/.test(tags));
   assert.match(tags, /http:\/\/a\.com\/share\.jpg/);
   assert.equal(previewTags('https', 'a.com"><script>', null), '');
 });
