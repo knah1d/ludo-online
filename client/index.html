@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#171a3d">
+  <title>Chhokka: ludo for two</title>
+  <meta name="description" content="Private online ludo for two friends. Share a code and play.">
+  <link rel="icon" href="/favicon.svg">
+  <script type="module" src="/main.ts"></script>
+</head>
+<body data-screen="home">
+  <canvas id="table" aria-hidden="true"></canvas>
+
+  <main id="home" class="panel">
+    <header>
+      <h1>Chhokka</h1>
+      <span id="link" class="link" role="status">Connecting</span>
+    </header>
+    <p class="lead">Ludo for two friends, each on their own phone.</p>
+    <div id="resume" class="resume" hidden>
+      <span>You have a seat in <b id="resume-code"></b></span>
+      <button type="button" id="resume-go" class="plain">Return</button>
+    </div>
+    <form id="create-form">
+      <label for="name">Your name</label>
+      <input id="name" maxlength="16" autocomplete="nickname" placeholder="Enter a nickname">
+      <button class="main" id="create">Create room</button>
+    </form>
+    <form id="join-form">
+      <label for="code">Have a code?</label>
+      <div class="row">
+        <input id="code" class="code" maxlength="6" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="ABC234">
+        <button class="second" id="join">Join</button>
+      </div>
+    </form>
+    <p id="home-error" class="error" role="alert"></p>
+  </main>
+
+  <main id="waiting" class="panel">
+    <header><h1>Your room</h1></header>
+    <p class="lead">Send this code to your friend. The match starts when they join.</p>
+    <output id="room-code" class="big-code"></output>
+    <div class="row">
+      <button type="button" class="main" id="share">Share link</button>
+      <button type="button" class="second" id="copy">Copy code</button>
+    </div>
+    <p id="waiting-note" class="note" role="status"></p>
+    <button type="button" class="plain" id="cancel">Close room</button>
+  </main>
+
+  <section id="game" aria-label="Match">
+    <div class="plate foe" id="foe"><span class="chip"></span><div><b class="who"></b><span class="sub"></span></div><i class="clock"></i></div>
+    <div class="tools">
+      <button type="button" id="mute" class="tool"></button>
+      <button type="button" id="quit" class="tool">Leave</button>
+    </div>
+    <p id="say" role="status"></p>
+    <div class="plate me" id="me"><span class="chip"></span><div><b class="who"></b><span class="sub"></span></div><i class="clock"></i></div>
+    <button type="button" id="roll">Roll</button>
+    <div id="pawn-keys"></div>
+  </section>
+
+  <dialog id="result">
+    <h2 id="result-title"></h2>
+    <p id="result-note" role="status"></p>
+    <div class="row">
+      <button type="button" class="main" id="again">Play again</button>
+      <button type="button" class="second" id="go-home">Home</button>
+    </div>
+  </dialog>
+
+  <dialog id="confirm">
+    <h2>Leave the match?</h2>
+    <p>Your friend wins if you leave now.</p>
+    <div class="row">
+      <button type="button" class="main" id="stay">Keep playing</button>
+      <button type="button" class="second" id="leave">Leave</button>
+    </div>
+  </dialog>
+</body>
+</html>
