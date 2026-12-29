@@ -2,7 +2,7 @@ import {
   BackSide, BoxGeometry, CircleGeometry, Color, ExtrudeGeometry, Fog, Group, HemisphereLight, LatheGeometry, Mesh, MeshBasicMaterial, MeshPhysicalMaterial,
   MeshLambertMaterial, MeshPhongMaterial, MeshStandardMaterial, NeutralToneMapping, PCFShadowMap, PerspectiveCamera, PlaneGeometry, PMREMGenerator, Quaternion, RepeatWrapping,
   RingGeometry, Scene, Shape, SphereGeometry, SRGBColorSpace, TextureLoader, Vector2, Vector3, WebGLRenderer,
-  type BufferGeometry, type Material, type Texture,
+  type BufferGeometry, type Material, type Texture, type WebGLRenderTarget,
 } from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
@@ -100,6 +100,7 @@ export class Table {
   private readonly shadows = new PaintedShadows();
   private readonly plain = new Map<Material, MeshLambertMaterial | MeshPhongMaterial>();
   private readonly flame: FlameLayer;
+  private reflections: WebGLRenderTarget | null = null;
   private readonly rings: Mesh[] = [];
   /** Dots along each possible route, and a marker where it lands. */
   private readonly steps: Mesh[] = [];
@@ -252,7 +253,8 @@ export class Table {
     flame.position.set(-11, 8, -6);
     room.add(flame);
     const pmrem = new PMREMGenerator(this.renderer);
-    this.scene.environment = pmrem.fromScene(room, 0.03).texture;
+    this.reflections = pmrem.fromScene(room, 0.03);
+    this.scene.environment = this.reflections.texture;
     pmrem.dispose();
   }
 
@@ -325,7 +327,7 @@ export class Table {
     this.renderer.shadowMap.enabled = light.castShadow = false;
     light.shadow.map?.dispose();
     light.shadow.map = null;
-    this.scene.environment?.dispose();
+    this.reflections?.dispose();
     this.scene.environment = null;
     const simple = (material: Material): Material => {
       if (!(material instanceof MeshStandardMaterial)) return material;
