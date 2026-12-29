@@ -53,13 +53,13 @@
   <section id="game" aria-label="Match">
     <div class="plate foe" id="foe"><span class="chip"></span><div><b class="who"></b><span class="sub"></span></div><i class="clock"></i></div>
     <div class="tools">
-      <button type="button" id="chat-open" class="tool" aria-expanded="false" aria-controls="chat">Chat<span id="unread" hidden></span></button>
-      <button type="button" id="mute" class="tool"></button>
-      <button type="button" id="quit" class="tool">Leave</button>
+      <button type="button" id="chat-open" class="tool" aria-expanded="false" aria-controls="chat" aria-label="Chat" title="Chat"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 5.5h15v10.2H11l-4.2 3.6v-3.6H4.5z"/></svg><span id="unread" hidden></span></button>
+      <button type="button" id="mute" class="tool"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.7v4.6h3.2l4.6 3.9V5.8L7.2 9.7z"/><path class="waves" d="M15 9.2a4 4 0 0 1 0 5.6M17.6 6.8a7.4 7.4 0 0 1 0 10.4"/><path class="cross" d="m15.4 9.6 4.8 4.8m0-4.8-4.8 4.8"/></svg></button>
+      <button type="button" id="quit" class="tool" aria-label="Leave" title="Leave"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13.5 4.5h-8v15h8M10 12h10m-3.6-3.6L20 12l-3.6 3.6"/></svg></button>
     </div>
-    <p id="say" role="status"></p>
     <div class="plate me" id="me"><span class="chip"></span><div><b class="who"></b><span class="sub"></span></div><i class="clock"></i></div>
     <button type="button" id="roll">Roll</button>
+    <p id="say" role="status"></p>
     <button type="button" id="bubble" hidden></button>
     <aside id="chat" aria-label="Chat" hidden>
       <header>
@@ -75,7 +75,6 @@
         <button class="main" id="chat-send">Send</button>
       </form>
     </aside>
-    <p id="banner" aria-hidden="true"></p>
     <div id="pawn-keys"></div>
   </section>
 

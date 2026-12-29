@@ -6,6 +6,8 @@ import {
 
 const HEIGHT = 6.4;
 const RADIUS = 0.72;
+/** Tip of the flame above the table. */
+export const CANDLE_TOP = HEIGHT + 2.3;
 const LIGHT = 47;
 
 /** Slow drift plus quick shiver, between about -1 and 1. */
@@ -160,7 +162,7 @@ export class Candle extends Group {
     this.light.shadow.mapSize.set(1024, 1024);
     this.light.shadow.camera.near = 1.5;
     this.light.shadow.camera.far = 46;
-    this.light.shadow.bias = -0.0015;
+    this.light.shadow.bias = -0.0004;
     this.light.shadow.normalBias = 0.012;
     this.light.shadow.radius = 4;
     this.add(this.flame, this.glow, this.light);

@@ -12,7 +12,8 @@ import frameNormal from './assets/frame-normal.webp';
 import tableColour from './assets/table.webp';
 import tableNormal from './assets/table-normal.webp';
 import { layout, spotOf, TRAY, type Placement, type Spot } from './board.ts';
-import { Candle } from './candle.ts';
+import { Candle, CANDLE_TOP } from './candle.ts';
+import { DIE, FACES, NORMALS, ROUND, throwDie } from './dice.ts';
 import { boardTexture, cardBump, contactTexture, pipTexture, underTexture } from './textures.ts';
 
 /** Where a pawn could go: every square it passes, ending where it lands. */
@@ -25,28 +26,40 @@ type Move = Extract<GameEvent, { e: 'move' }>;
 /** Everything that decides what the camera sees. */
 interface Pose { tilt: number; turn: number; distance: number; dx: number; dy: number; candle: Vector3; size: number }
 
-const DIE = 1.2;
 const PAWN_COLOURS: Record<Seat, string> = { 0: '#b5171d', 1: '#f7c02a' };
 const MARK = '#2b150b';
 const TABLE_Y = -0.62;
 /** Half the width of the board with its frame. */
 const EDGE = 8.27;
-/** Box faces in three.js order (+x -x +y -y +z -z). Opposite faces add up to seven. */
-const FACES = [3, 4, 1, 6, 2, 5];
-const NORMALS = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]].map((n) => new Vector3(...n));
 const UP = new Vector3(0, 1, 0);
+/** How long a pawn takes over one square, and over the way out of the yard. */
+const HOP_MS = 190;
+const EXIT_MS = 430;
+const PICK_UP_MS = 260;
+/** A knocked pawn topples, rocks, lies there for a moment, and is put back in its yard. */
+const FALL_MS = 260;
+const ROCK_MS = 130;
+const LIE_MS = 330;
+const RETURN_MS = 600;
+/** A pawn's foot is wider than its head, so on its side it leans past flat. */
+const FOOT = 0.385;
+const FLAT = Math.PI / 2 + 0.14;
 /** A resting table needs no more than this for a flickering flame. */
 const IDLE_FRAME_MS = 1000 / 30;
 
 const at = ([col, row]: Spot, y = 0) => new Vector3(col - 7, y, row - 7);
 const ease = (t: number) => 1 - (1 - t) ** 3;
 const glide = (t: number) => t * t * (3 - 2 * t);
+/** How far through a stretch of time we are, from 0 to 1. */
+const part = (ms: number, start: number, length: number) => Math.min(1, Math.max(0, (ms - start) / length));
+/** Turned so that an upright piece leans this way. */
+const leaning = (way: Vector3, angle: number) => new Quaternion().setFromAxisAngle(new Vector3().crossVectors(UP, way).normalize(), angle);
 
 export class Table {
   onPawn: (pawn: number) => void = () => {};
   onDie: () => void = () => {};
-  /** Called on every hop, landing and capture, so sounds match what is on screen. */
-  onBeat: (beat: 'hop' | 'capture' | 'home' | 'knock') => void = () => {};
+  /** Called whenever something touches the board, and how hard (0 to 1), so sounds match what is on screen. */
+  onBeat: (beat: 'tap' | 'fall' | 'home' | 'knock', force: number) => void = () => {};
   /** Called after the camera moves, so page elements can follow the pawns. */
   onView: () => void = () => {};
 
@@ -148,17 +161,19 @@ export class Table {
     flatMark(mergeGeometries([0, 1, 2, 3].map(arc)), 1, this.targets, 4);
 
     this.die = new Mesh(
-      new RoundedBoxGeometry(DIE, DIE, DIE, 5, 0.2),
+      new RoundedBoxGeometry(DIE, DIE, DIE, 5, ROUND),
       FACES.map((n) => new MeshPhysicalMaterial({ map: pipTexture(n, false), bumpMap: pipTexture(n, true), bumpScale: 2, roughness: 0.32, clearcoat: 0.5, clearcoatRoughness: 0.2 })),
     );
     this.die.castShadow = this.die.receiveShadow = true;
     ground(this.die, 2.3, DIE / 2);
-    this.dieRing = new Mesh(new RingGeometry(1.62, 1.86, 64).rotateX(-Math.PI / 2), new MeshBasicMaterial({ color: '#c4242a', transparent: true }));
+    this.dieRing = new Mesh(new RingGeometry(1.69, 1.81, 64).rotateX(-Math.PI / 2), new MeshBasicMaterial({ color: '#c4242a', transparent: true }));
     this.dieRing.visible = false;
     this.board.add(this.die, this.dieRing);
-    this.restDie(6);
+    this.die.position.copy(at(TRAY[0], DIE / 2));
+    this.die.quaternion.setFromUnitVectors(NORMALS[FACES.indexOf(6)], UP);
 
-    canvas.addEventListener('click', (ev) => this.pick(ev.clientX, ev.clientY));
+    canvas.addEventListener('click', (ev) => this.pick(ev.clientX, ev.clientY)?.());
+    canvas.addEventListener('pointermove', (ev) => { canvas.style.cursor = this.pick(ev.clientX, ev.clientY) ? 'pointer' : ''; });
     addEventListener('resize', () => this.resize());
     // Animation frames stop in a hidden tab. Finish at once so the match can't fall behind.
     document.addEventListener('visibilitychange', () => {
@@ -256,8 +271,9 @@ export class Table {
     this.state = structuredClone(pawns);
     const spots = layout(this.state);
     for (const seat of [0, 1] as Seat[]) this.pawns[seat].forEach((pawn, i) => this.put(pawn, spots[seat][i]));
+    // The die stays where it came to rest, unless it belongs in the other tray.
+    if (turn !== this.dieSeat) this.die.position.copy(at(TRAY[turn], DIE / 2));
     this.dieSeat = turn;
-    this.die.position.copy(at(TRAY[turn], DIE / 2));
     this.wake();
   }
 
@@ -289,82 +305,139 @@ export class Table {
 
   async passDie(seat: Seat): Promise<void> {
     if (seat === this.dieSeat) return;
-    const from = at(TRAY[this.dieSeat], DIE / 2);
+    const from = this.die.position.clone();
     const to = at(TRAY[seat], DIE / 2);
     this.dieSeat = seat;
-    await this.tween(380, (t) => {
-      this.die.position.lerpVectors(from, to, ease(t));
+    await this.tween(440, (t) => {
+      this.die.position.lerpVectors(from, to, glide(t));
       this.die.position.y += Math.sin(t * Math.PI) * 2.2;
     });
+    this.onBeat('knock', 0.12);
   }
 
+  /** The player picks the die up, brings it to the edge of the board and throws it into their tray. */
   async roll(seat: Seat, value: number): Promise<void> {
     await this.passDie(seat);
-    const rest = at(TRAY[seat], DIE / 2);
-    const face = NORMALS[FACES.indexOf(value)];
-    const yaw = new Quaternion().setFromAxisAngle(UP, (Math.random() - 0.5) * 1.1 + Math.PI / 2);
-    const final = yaw.multiply(new Quaternion().setFromUnitVectors(face, UP));
-    const axis = new Vector3(Math.random() - 0.5, 0.3, Math.random() - 0.5).normalize();
-    const spin = new Quaternion();
-    let bounces = 0;
-    this.onBeat('knock');
-    await this.tween(900, (t) => {
-      // Three arcs, each lower than the last.
-      const [from, to, height] = t < 0.5 ? [0, 0.5, 3.4] : t < 0.8 ? [0.5, 0.8, 1.1] : [0.8, 1, 0.3];
-      const arc = (t - from) / (to - from);
-      const bounce = t < 0.5 ? 0 : t < 0.8 ? 1 : 2;
-      if (bounce > bounces) { bounces = bounce; this.onBeat('knock'); }
-      this.die.position.copy(rest);
-      this.die.position.x += Math.sin(t * Math.PI) * 0.5;
-      this.die.position.y += 4 * arc * (1 - arc) * height;
-      spin.setFromAxisAngle(axis, (1 - ease(t)) * Math.PI * 7);
-      this.die.quaternion.copy(spin).multiply(final);
+    const near = new Vector3(seat === 0 ? -1 : 1, 0, 0);
+    const { ms: length, frames, knocks } = throwDie(value, near, new Vector3(0, 0, -near.x));
+    const tray = at(TRAY[seat]);
+    const from = { at: this.die.position.clone().sub(tray), turn: this.die.quaternion.clone() };
+    let knocked = 0;
+    const total = PICK_UP_MS + length + 280;
+    await this.tween(total, (t) => {
+      const ms = t * total - PICK_UP_MS;
+      const place = part(ms, 0, length) * (frames.length - 1);
+      const i = Math.min(frames.length - 2, Math.floor(place));
+      const [a, b, k] = ms < 0 ? [from, frames[0], glide(1 + ms / PICK_UP_MS)] : [frames[i], frames[i + 1], place - i];
+      this.die.position.lerpVectors(a.at, b.at, k).add(tray);
+      this.die.quaternion.slerpQuaternions(a.turn, b.turn, k);
+      while (knocked < knocks.length && ms >= knocks[knocked].ms) this.onBeat('knock', knocks[knocked++].force);
     });
-    await this.tween(260, () => {});
   }
 
+  /** Walk a pawn along its squares, tapping each one, the way people count a move out. */
   async move(ev: Move): Promise<void> {
     const pawn = this.pawns[ev.seat][ev.pawn];
-    const start = pawn.position.clone().setY(0);
     const size = pawn.scale.x;
-    const stops = ev.from === YARD
+    const leaving = ev.from === YARD;
+    const hop = leaving ? EXIT_MS : HOP_MS;
+    const stops = [pawn.position.clone().setY(0), ...(leaving
       ? [at(spotOf(ev.seat, ev.pawn, 0))]
-      : Array.from({ length: ev.to - ev.from }, (_, i) => at(spotOf(ev.seat, ev.pawn, ev.from + 1 + i)));
-    let from = start;
-    for (const [i, to] of stops.entries()) {
-      const height = ev.from === YARD ? 1.6 : 0.55;
-      await this.tween(ev.from === YARD ? 340 : 165, (t) => {
-        pawn.position.lerpVectors(from, to, t);
-        pawn.position.y = Math.sin(t * Math.PI) * height;
-        pawn.scale.setScalar(size + (1 - size) * Math.min(1, i + t));
-      });
-      this.onBeat('hop');
-      from = to;
-    }
+      : Array.from({ length: ev.to - ev.from }, (_, i) => at(spotOf(ev.seat, ev.pawn, ev.from + 1 + i))))];
+    const hops = stops.length - 1;
+    const walk = hops * hop;
+    const ways = stops.slice(1).map((to, i) => to.clone().sub(stops[i]).normalize());
 
     this.state[ev.seat][ev.pawn] = ev.to;
-    if (ev.captured !== null) {
-      const foe = other(ev.seat);
-      const hit = this.pawns[foe][ev.captured];
-      const away = hit.position.clone();
-      const back = at(spotOf(foe, ev.captured, YARD));
-      this.state[foe][ev.captured] = YARD;
-      this.onBeat('capture');
-      await this.tween(620, (t) => {
-        hit.position.lerpVectors(away, back, ease(t));
-        hit.position.y = Math.sin(t * Math.PI) * 3;
-        hit.rotation.x = t * Math.PI * 2;
-      });
-      hit.rotation.x = 0;
-    }
-    if (ev.to === HOME) this.onBeat('home');
+    // The other pawn is struck just before this one lands on its square.
+    const struck = walk - hop * 0.5;
+    const topple = ev.captured === null ? null : this.topple(other(ev.seat), ev.captured, pawn, ways[hops - 1]);
+    const total = Math.max(walk + 170, topple ? struck + topple.ms : 0);
+    let tapped = 0;
+    await this.tween(total, (t) => {
+      const ms = t * total;
+      const i = Math.min(hops - 1, Math.floor(ms / hop));
+      const k = part(ms, i * hop, hop);
+      // Quick between the squares, slower over each one.
+      pawn.position.lerpVectors(stops[i], stops[i + 1], (k + glide(k)) / 2);
+      pawn.position.y = 4 * k * (1 - k) * (leaving ? 1.9 : 0.6);
+      pawn.scale.setScalar(size + (1 - size) * part(ms, 0, hop));
+      // The hand holds the head, so the foot trails. Once let go, the pawn rocks and stands still.
+      const rock = part(ms, walk, 170);
+      const lean = ms < walk ? Math.sin(k * Math.PI) * 0.26 : Math.sin(rock * Math.PI * 3) * 0.05 * (1 - rock) ** 2;
+      pawn.quaternion.copy(leaning(ways[i], lean));
+      topple?.step(ms - struck);
+      while (tapped < hops && ms >= (tapped + 1) * hop) this.onBeat('tap', ++tapped === hops ? 0.9 : 0.5);
+    });
+    if (ev.to === HOME) this.onBeat('home', 1);
     await this.settle();
+  }
+
+  /** Knock a pawn over in the direction it was hit, then put it back in its yard. */
+  private topple(seat: Seat, index: number, striker: Group, push: Vector3): { ms: number; step(ms: number): void } {
+    const pawn = this.pawns[seat][index];
+    const size = pawn.scale.x;
+    const start = pawn.position.clone().setY(0);
+    const yard = at(spotOf(seat, index, YARD));
+    this.state[seat][index] = YARD;
+
+    // Fall where there is room: clear of the other pieces and inside the frame.
+    const others = [...this.pawns[0], ...this.pawns[1]].filter((p) => p !== pawn && p !== striker);
+    const room = (way: Vector3) => Math.min(...[1, 1.6, 2.2].map((far) => {
+      const spot = start.clone().addScaledVector(way, far);
+      const gaps = others.map((p) => Math.hypot(p.position.x - spot.x, p.position.z - spot.z) - 0.7);
+      const die = Math.hypot(this.die.position.x - spot.x, this.die.position.z - spot.z) - 1.1;
+      return Math.min(...gaps, die, 7.2 - Math.max(Math.abs(spot.x), Math.abs(spot.z)));
+    }));
+    const ways = [0, 0.5, -0.5, 1, -1, 1.5, -1.5].map((a) => push.clone().applyAxisAngle(UP, a));
+    const way = ways.find((w) => room(w) > 0) ?? ways.reduce((a, b) => (room(b) > room(a) ? b : a));
+
+    // It tips over the edge of its foot while being shoved along.
+    const pose = (ms: number) => {
+      const t = part(ms, 0, FALL_MS);
+      const angle = FLAT * (0.35 * t + 0.65 * t * t) - Math.sin(part(ms, FALL_MS, ROCK_MS) * Math.PI) * 0.13;
+      const turn = leaning(way, angle);
+      const edge = way.clone().multiplyScalar(FOOT * size);
+      return { at: start.clone().addScaledVector(way, 0.5 * ease(part(ms, 0, 300))).add(edge).sub(edge.clone().applyQuaternion(turn)), turn };
+    };
+    const lying = FALL_MS + ROCK_MS + LIE_MS;
+    const fallen = pose(lying);
+    const beats = [
+      { ms: 0, beat: 'tap', force: 0.7 }, { ms: FALL_MS, beat: 'fall', force: 1 },
+      { ms: FALL_MS + ROCK_MS, beat: 'fall', force: 0.35 }, { ms: lying + RETURN_MS, beat: 'tap', force: 0.6 },
+    ] as const;
+    let played = 0;
+    return {
+      ms: lying + RETURN_MS + 60,
+      step: (ms) => {
+        if (ms < lying) {
+          const { at: spot, turn } = pose(ms);
+          pawn.position.copy(spot);
+          pawn.quaternion.copy(turn);
+        } else {
+          const t = part(ms, lying, RETURN_MS);
+          pawn.position.lerpVectors(fallen.at, yard, glide(t));
+          pawn.position.y += Math.sin(t * Math.PI) * 2.6;
+          pawn.quaternion.slerpQuaternions(fallen.turn, new Quaternion(), glide(part(t, 0, 0.7)));
+          pawn.scale.setScalar(size + (1 - size) * t);
+        }
+        while (played < beats.length && ms >= beats[played].ms) {
+          this.onBeat(beats[played].beat, beats[played].force);
+          played++;
+        }
+      },
+    };
   }
 
   /** Where a pawn's head is on the page, in CSS pixels. */
   pawnOnScreen(pawn: number): { x: number; y: number } {
     const p = this.pawns[this.seat][pawn];
     return this.project(p.position.clone().setY(0.55 * p.scale.x));
+  }
+
+  /** The middle of our own die tray on the page. */
+  trayOnScreen(): { x: number; y: number } {
+    return this.project(at(TRAY[this.seat], 0.3));
   }
 
   private put(pawn: Group, spot: Placement): void {
@@ -391,25 +464,21 @@ export class Table {
     });
   }
 
-  private restDie(value: number): void {
-    this.die.quaternion.setFromUnitVectors(NORMALS[FACES.indexOf(value)], UP);
-  }
-
   private project(point: Vector3): { x: number; y: number } {
     const v = this.board.localToWorld(point).project(this.camera);
     return { x: ((v.x + 1) / 2) * innerWidth, y: ((1 - v.y) / 2) * innerHeight };
   }
 
-  private pick(x: number, y: number): void {
+  /** What a tap here would do, if anything. */
+  private pick(x: number, y: number): (() => void) | null {
     const gap = (p: { x: number; y: number }) => Math.hypot(p.x - x, p.y - y);
     if (this.dieRing.visible) {
-      const centre = this.project(at(TRAY[this.seat], 0.3));
+      const centre = this.trayOnScreen();
       const edge = this.project(at(TRAY[this.seat], 0.3).add(new Vector3(0, 0, 2.2)));
-      if (gap(centre) <= Math.hypot(edge.x - centre.x, edge.y - centre.y)) this.onDie();
-      return;
+      return gap(centre) <= Math.hypot(edge.x - centre.x, edge.y - centre.y) ? this.onDie : null;
     }
     const near = this.movable.map((i) => ({ i, d: gap(this.pawnOnScreen(i)) })).sort((a, b) => a.d - b.d)[0];
-    if (near && near.d < 44) this.onPawn(near.i);
+    return near && near.d < 44 ? () => this.onPawn(near.i) : null;
   }
 
   private resize(): void {
@@ -436,10 +505,10 @@ export class Table {
     const room = { w: Math.max(80, w - left - right), h: Math.max(80, h - top - bottom) };
     const portrait = h > w;
     const menu = this.view === 'menu';
-    const candle = menu
-      ? new Vector3(portrait ? -4.6 : -6.2, TABLE_Y, -10.4)
-      : portrait ? new Vector3(-3.4, TABLE_Y, -10.2) : new Vector3(-10.9, TABLE_Y, h <= 480 ? 1.8 : -0.6);
-    const size = menu && portrait ? 0.68 : 1;
+    // On a small phone the menu card may cover the near side of the board, so that the board needn't shrink.
+    if (menu && portrait) room.h = Math.max(room.h, room.w * 0.76);
+    const candle = new Vector3();
+    const size = 1;
     const turn = menu && !portrait ? -0.2 : 0;
     // Looking down more steeply makes the board taller on screen, so use the tilt that fills the space best.
     const tilts = menu ? [portrait ? 0.9 : 0.66] : [0.96, 1.02, 1.08, 1.14, 1.2, 1.26];
@@ -463,8 +532,38 @@ export class Table {
       const spare = room.h - (box.y1 - box.y0);
       best = { ...at, dx: left + room.w / 2 - (box.x0 + box.x1) / 2, dy: top + spare * (menu ? 0.9 : portrait ? 0.62 : 0.5) - box.y0 };
     }
+    this.standCandle(best!, menu, portrait);
     if (this.pose) this.apply(this.pose);
     return best!;
+  }
+
+  /** Behind the board, or beside it on a wide screen: the tallest candle whose flame is clear of the buttons and screen edges. */
+  private standCandle(pose: Pose, menu: boolean, portrait: boolean): void {
+    const beside = !menu && !portrait;
+    const spots = beside ? [-0.6, 0.6, 1.8, 3, 4.2].map((z) => new Vector3(-10.9, TABLE_Y, z))
+      : [new Vector3(menu ? (portrait ? -4.6 : -6.2) : -3.4, TABLE_Y, menu ? -10.4 : -10.2)];
+    const ceiling = menu ? 12 : 58;
+    const floor = innerHeight - (beside ? 80 : 0);
+    this.place(pose);
+    const seen = (x: number, y: number, z: number) => {
+      const v = new Vector3(x, y, z).project(this.camera);
+      return { x: ((v.x + 1) / 2) * innerWidth, y: ((1 - v.y) / 2) * innerHeight };
+    };
+    for (const size of [1, 0.9, 0.8, 0.7, 0.6, 0.5]) {
+      for (const spot of spots) {
+        pose.candle = spot;
+        pose.size = size;
+        const tip = seen(spot.x, spot.y + CANDLE_TOP * size, spot.z);
+        const foot = seen(spot.x, spot.y, spot.z + 1.7 * size);
+        if (tip.y >= ceiling && tip.x >= 34 && foot.y <= floor) return;
+      }
+    }
+    if (menu || !portrait) return;
+    // No room above the board, as when the chat is open. The candle still lights it, from just off the screen.
+    pose.size = 1;
+    let x = -11;
+    while (x > -20 && seen(x + 1.9, TABLE_Y, -8.6).x > 0) x -= 0.5;
+    pose.candle = new Vector3(x, TABLE_Y, -8.6);
   }
 
   /** Screen rectangle the framed board would fill from this pose. */
@@ -492,7 +591,7 @@ export class Table {
   private apply(pose: Pose): void {
     this.pose = pose;
     this.place(pose);
-    if (!this.candle.position.equals(pose.candle)) {
+    if (!this.candle.position.equals(pose.candle) || this.candle.scale.x !== pose.size) {
       this.candle.position.copy(pose.candle);
       this.candle.scale.setScalar(pose.size);
       this.stale = true;
@@ -522,8 +621,11 @@ export class Table {
   }
 
   private finishTweens(): void {
+    const beat = this.onBeat;
+    this.onBeat = () => {}; // not every knock at once
     for (const t of this.tweens) { t.step(1); t.done(); }
     this.tweens.clear();
+    this.onBeat = beat;
   }
 
   /** Ask for another frame. A still table only flickers, so it draws at a slower pace. */
@@ -552,10 +654,14 @@ export class Table {
         (this.dieRing.material as MeshBasicMaterial).opacity = 0.4 + beat * 0.6;
       }
       for (const { piece, blot, rest } of this.contacts) {
-        const lift = Math.max(0, piece.position.y - rest);
-        blot.position.set(piece.position.x, 0.012, piece.position.z);
+        // A pawn on its side touches the board along its body, not under its foot.
+        const body = new Vector3(0, piece === this.die ? 0 : 0.5 * piece.scale.x, 0).applyQuaternion(piece.quaternion);
+        const lying = piece === this.die ? 0 : Math.hypot(body.x, body.z) * 2 * FOOT;
+        const lift = Math.max(0, piece.position.y - rest - lying);
+        blot.position.set(piece.position.x + body.x, 0.012, piece.position.z + body.z);
         blot.scale.setScalar(piece.scale.x * (1 + lift * 0.35));
         blot.material.opacity = 0.62 / (1 + lift * 2.4);
+        blot.visible = Math.max(Math.abs(blot.position.x), Math.abs(blot.position.z)) < 7.4;
       }
       if (busy) this.renderer.shadowMap.needsUpdate = true;
       this.stale = false;

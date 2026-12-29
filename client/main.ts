@@ -1,9 +1,9 @@
-import '@fontsource/baloo-da-2/latin-600.css';
-import '@fontsource/baloo-da-2/latin-700.css';
+import '@fontsource/tiro-bangla/latin-400.css';
 import '@fontsource/hind-siliguri/latin-400.css';
 import '@fontsource/hind-siliguri/latin-500.css';
 import '@fontsource/hind-siliguri/latin-600.css';
 // Fetched by the browser only when Bangla text is on the page.
+import '@fontsource/tiro-bangla/bengali-400.css';
 import '@fontsource/hind-siliguri/bengali-400.css';
 import '@fontsource/hind-siliguri/bengali-600.css';
 import './style.css';
@@ -90,19 +90,21 @@ function fit(): void {
   if (screen === 'game') {
     if (chat.typing) return; // the board stays put until the keyboard is gone
     const box = chat.box();
-    if (portrait) {
-      const bottom = box ? innerHeight - box.top + 8 : controlOn() ? 192 : 132;
-      return table.setInsets({ top: 124, bottom, left: 3, right: 3 }, 'match');
-    }
     const side = innerHeight <= 480 ? 184 : 252;
+    // In a nearly square window the board is bigger between the controls than beside them.
+    if (portrait || (!box && Math.min(innerWidth, innerHeight - 160) > Math.min(innerWidth - side * 2, innerHeight))) {
+      const bottom = box ? innerHeight - box.top + 8 : controlOn() ? (portrait ? 146 : 206) : 88;
+      return table.setInsets({ top: 72, bottom, left: 3, right: 3 }, 'match');
+    }
     const left = box && box.left < innerWidth / 2 ? box.right + 10 : side;
     return table.setInsets({ top: 8, bottom: 8, left, right: side }, 'match');
   }
   const panel = $(screen).getBoundingClientRect();
-  if (innerWidth <= 860 || portrait) {
-    return table.setInsets({ top: 84, bottom: Math.min(innerHeight - 220, innerHeight - panel.top + 14), left: 6, right: 6 }, 'menu');
+  if (portrait) {
+    // The top of the panel is only a fade, so the board may reach into it.
+    return table.setInsets({ top: 84, bottom: Math.min(innerHeight - 220, innerHeight - panel.top - 30), left: 6, right: 6 }, 'menu');
   }
-  table.setInsets({ top: 170, bottom: 30, left: panel.right + 24, right: 24 }, 'menu');
+  table.setInsets({ top: Math.min(170, innerHeight * 0.24), bottom: 30, left: panel.right + 24, right: 24 }, 'menu');
 }
 
 function drawHome(): void {
@@ -163,7 +165,7 @@ async function perform(ev: GameEvent): Promise<void> {
   if (ev.e === 'start') {
     table.snap(newGame(0).pawns, ev.seat);
     play('home');
-    announce(describe(ev), ev.seat);
+    say(describe(ev));
     wasMyTurn = ev.seat === mySeat;
     if (wasMyTurn) buzz(80);
   }
@@ -214,13 +216,11 @@ async function settle(update: Update): Promise<void> {
   const canRoll = myTurn && game.phase === 'roll';
   if (canRoll && rollButton.disabled) {
     play('turn');
-    if (!wasMyTurn) {
-      announce('Your turn', mySeat);
-      buzz(80);
-    } else if (update.events.length && update.events[0].e !== 'start') {
-      const news = describe(update.events.at(-1)!);
-      say(news ? `${news}. Roll again` : 'Roll again');
-    }
+    if (!wasMyTurn) buzz(80);
+    const last = wasMyTurn ? update.events.at(-1) : undefined;
+    if (!last) say('Your turn. Tap the die');
+    else if (last.e === 'start') say(`${describe(last)}. Tap the die`);
+    else say([describe(last), 'Roll again'].filter(Boolean).join('. '));
   }
   if (online) wasMyTurn = myTurn;
   document.title = myTurn ? `Your turn. ${TITLE}` : TITLE;
@@ -253,7 +253,9 @@ function drawPlates(update: Update): void {
     plate.classList.toggle('turn', turn);
     plate.querySelector('.who')!.textContent = player?.name ?? 'Left';
     const home = game.pawns[seat].filter((p) => p === HOME).length;
-    plate.querySelector('.sub')!.textContent = player && !player.online ? 'Reconnecting' : `${home} of 4 home`;
+    const sub = plate.querySelector('.sub')!;
+    if (player && !player.online) sub.textContent = 'Reconnecting';
+    else sub.innerHTML = `<span role="img" aria-label="${home} of 4 home">${[0, 1, 2, 3].map((i) => pawnIcon(i < home)).join('')}</span>`;
     const clock = plate.querySelector<HTMLElement>('.clock')!;
     for (const a of clock.getAnimations()) a.cancel();
     if (turn && update.msLeft !== null) {
@@ -268,9 +270,11 @@ function drawPlates(update: Update): void {
   rollButton.dataset.seat = String(mySeat);
   chat.setFriend(update.players[other(mySeat)]?.name ?? null);
 }
+const pawnIcon = (home: boolean) =>
+  `<svg viewBox="0 0 12 16"${home ? ' class="in"' : ''}><path d="M6 1.2a2.6 2.6 0 0 1 1.5 4.7c.2 3 1.1 4.6 2.9 6.6v2.2H1.6v-2.2c1.8-2 2.7-3.6 2.9-6.6A2.6 2.6 0 0 1 6 1.2z"/></svg>`;
 const arrived = new WeakMap<Update, number>();
 
-/** Invisible buttons over the movable pawns, for keyboards and screen readers. */
+/** Invisible buttons over the movable pawns and the die, for keyboards and screen readers. */
 function drawPawnKeys(routes: Route[]): void {
   $('pawn-keys').replaceChildren(...routes.map(({ pawn, captures }) => {
     const button = document.createElement('button');
@@ -284,11 +288,12 @@ function drawPawnKeys(routes: Route[]): void {
 }
 
 function placePawnKeys(): void {
-  for (const button of $('pawn-keys').children as Iterable<HTMLElement>) {
-    const { x, y } = table.pawnOnScreen(Number(button.dataset.pawn));
+  const put = (button: HTMLElement, { x, y }: { x: number; y: number }) => {
     button.style.left = `${x}px`;
     button.style.top = `${y}px`;
-  }
+  };
+  for (const button of $('pawn-keys').children as Iterable<HTMLElement>) put(button, table.pawnOnScreen(Number(button.dataset.pawn)));
+  put(rollButton, table.trayOnScreen());
 }
 
 function showResult({ game, players }: Update): void {
@@ -326,21 +331,6 @@ function roll(die?: number): void {
 
 const TITLE = document.title;
 let wasMyTurn = false;
-
-/** A short banner over the board, in the colour of whoever it is about. */
-function announce(text: string, seat: Seat): void {
-  const banner = $('banner');
-  banner.textContent = text;
-  banner.dataset.seat = String(seat);
-  for (const a of banner.getAnimations()) a.cancel();
-  banner.animate(
-    [
-      { opacity: 0, scale: 0.8 }, { opacity: 1, scale: 1, offset: 0.12 },
-      { opacity: 1, scale: 1, offset: 0.8 }, { opacity: 0, scale: 1 },
-    ],
-    { duration: 1300, easing: 'ease-out' },
-  );
-}
 
 const buzz = (pattern: number | number[]) => { if (!isMuted()) navigator.vibrate?.(pattern); };
 
@@ -428,7 +418,9 @@ function mountControl(): void {
   toggle.type = 'button';
   toggle.id = 'dice-control';
   toggle.className = 'tool';
-  toggle.textContent = 'Dice control';
+  toggle.title = 'Dice control';
+  toggle.setAttribute('aria-label', 'Dice control');
+  toggle.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h14v14H5z"/><path class="dots" d="M9 9h.01M12 12h.01M15 15h.01"/></svg>';
   toggle.onclick = () => {
     setControl(!controlOn());
     fit();
@@ -616,7 +608,11 @@ table.onPawn = choose;
 table.onBeat = play;
 table.onView = placePawnKeys;
 
-const drawMute = () => { $('mute').textContent = isMuted() ? 'Sound off' : 'Sound on'; };
+const drawMute = () => {
+  $('mute').classList.toggle('off', isMuted());
+  $('mute').title = isMuted() ? 'Turn sound on' : 'Turn sound off';
+  $('mute').setAttribute('aria-label', $('mute').title);
+};
 $('mute').onclick = () => { toggleMute(); drawMute(); };
 drawMute();
 $('quit').onclick = () => confirmBox.showModal();

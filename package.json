@@ -13,8 +13,8 @@
     "check": "tsc"
   },
   "dependencies": {
-    "@fontsource/baloo-da-2": "^6.0.1",
     "@fontsource/hind-siliguri": "^6.0.0",
+    "@fontsource/tiro-bangla": "^6.0.1",
     "three": "^0.188.0",
     "ws": "^8.23.4"
   },
