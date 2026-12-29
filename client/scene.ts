@@ -15,7 +15,7 @@ import { layout, spotOf, TRAY, type Placement, type Spot } from './board.ts';
 import { Candle, CANDLE_TOP } from './candle.ts';
 import { DIE, FACES, NORMALS, prepareThrows, ROUND, throwDie } from './dice.ts';
 import { FlameLayer, PaintedShadows } from './light.ts';
-import { rememberLight, startsLight } from './quality.ts';
+import { choseFull, rememberLight, startsLight } from './quality.ts';
 import { boardTexture, cardBump, contactTexture, pipTexture, underTexture } from './textures.ts';
 
 /** Where a pawn could go: every square it passes, ending where it lands. */
@@ -83,6 +83,8 @@ export class Table {
   onBeat: (beat: 'tap' | 'fall' | 'capture' | 'home' | 'knock' | 'triumph' | 'out' | 'relit', force: number) => void = () => {};
   /** Called after the camera moves, so page elements can follow the pawns. */
   onView: () => void = () => {};
+  /** Called when the table changes to light mode, by itself or not. */
+  onLighten: () => void = () => {};
 
   private readonly renderer: WebGLRenderer;
   private readonly scene = new Scene();
@@ -96,7 +98,7 @@ export class Table {
   /** Soft shadows that stay on the board while their piece is in the air. */
   private readonly contacts: { piece: Group | Mesh; blot: Mesh<PlaneGeometry, MeshBasicMaterial>; shadow: Mesh; rest: number }[] = [];
   /** Light mode, for phones that can't keep up: see `lighten`. */
-  private light = startsLight();
+  light = startsLight();
   private readonly shadows = new PaintedShadows();
   private readonly plain = new Map<Material, MeshLambertMaterial | MeshPhongMaterial>();
   private readonly flame: FlameLayer;
@@ -231,7 +233,7 @@ export class Table {
       if (document.hidden) this.finishTweens();
       else this.wake();
     });
-    // The graphics chip gave up while we were on screen. Come back in light mode. The match is still there after a reload.
+    // The graphics chip gave up while we were on screen. Come back in light mode, unless the player chose otherwise. The match is still there after a reload.
     canvas.addEventListener('webglcontextlost', () => {
       if (document.hidden || Date.now() - Number(sessionStorage.getItem('ludo-lost') ?? 0) < 60_000) return;
       sessionStorage.setItem('ludo-lost', String(Date.now()));
@@ -321,7 +323,7 @@ export class Table {
    * The same table for a fraction of the work: simpler surfaces, painted shadows, fewer pixels, and a flame
    * that flickers on its own so that nothing is drawn while nothing moves.
    */
-  private lighten(): void {
+  lighten(): void {
     this.light = this.candle.flat = this.shadows.visible = this.renderer.localClippingEnabled = true;
     const { light } = this.candle;
     this.renderer.shadowMap.enabled = light.castShadow = false;
@@ -351,6 +353,7 @@ export class Table {
     });
     this.renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
     this.renderer.setSize(innerWidth, innerHeight, false);
+    this.onLighten();
     this.wake();
   }
 
@@ -914,7 +917,7 @@ export class Table {
     this.slow = slow ? this.slow + 1 : 0;
     if (this.slow < 2 && typical < 150) return;
     this.slow = 0;
-    if (!this.light && typical > 55) {
+    if (!this.light && !choseFull() && typical > 55) {
       rememberLight();
       this.lighten();
       return;
@@ -927,7 +930,7 @@ export class Table {
       shadow.map?.dispose();
       shadow.map = null;
     } else if (ratio > 1) this.renderer.setPixelRatio(ratio > 1.25 ? 1.25 : 1);
-    else if (!this.light) {
+    else if (!this.light && !choseFull()) {
       rememberLight();
       this.lighten();
       return;

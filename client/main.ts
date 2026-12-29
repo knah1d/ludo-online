@@ -13,6 +13,7 @@ import { PIPS } from './textures.ts';
 import { CODE_ALPHABET, CODE_LENGTH, TURN_MS, type ErrorCode, type ServerMessage } from '../shared/protocol.ts';
 import { capturedAt, destination, HOME, legalMoves, newGame, other, YARD, type Game, type GameEvent, type Seat } from '../shared/rules.ts';
 import { Net, session } from './net.ts';
+import { chooseGraphics } from './quality.ts';
 import { Table, type Route } from './scene.ts';
 import { isMuted, play, toggleMute } from './sound.ts';
 
@@ -655,6 +656,21 @@ const drawMute = () => {
 };
 $('mute').onclick = () => { toggleMute(); drawMute(); };
 drawMute();
+
+const drawGraphics = () => {
+  $('graphics').setAttribute('aria-checked', String(table.light));
+  $('graphics').querySelector('b')!.textContent = table.light ? 'On' : 'Off';
+};
+$('graphics').onclick = () => {
+  chooseGraphics(!table.light);
+  if (!table.light) return table.lighten();
+  // The full picture needs a fresh start. Keep what has been typed.
+  localStorage.setItem('ludo-name', nameInput.value.trim());
+  location.reload();
+};
+table.onLighten = drawGraphics;
+drawGraphics();
+
 $('quit').onclick = () => confirmBox.showModal();
 $('stay').onclick = () => confirmBox.close();
 $('leave').onclick = leave;
