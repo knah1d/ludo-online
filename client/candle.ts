@@ -9,6 +9,8 @@ const RADIUS = 0.72;
 /** Tip of the flame above the table. */
 export const CANDLE_TOP = HEIGHT + 2.3;
 const LIGHT = 47;
+/** Strength of a flame that has just won, against 1 for an ordinary evening. */
+const TRIUMPH = 1.35;
 
 /** Slow drift plus quick shiver, between about -1 and 1. */
 const waver = (t: number) => Math.sin(t * 1.7) * 0.45 + Math.sin(t * 4.3 + 1.3) * 0.3 + Math.sin(t * 11.1 + 0.4) * 0.17 + Math.sin(t * 23.7) * 0.08;
@@ -29,6 +31,20 @@ export class Candle extends Group {
   private readonly flame: Mesh<PlaneGeometry, ShaderMaterial>;
   private readonly glow: Mesh<PlaneGeometry, MeshBasicMaterial>;
   private readonly wax: ShaderMaterial;
+  private readonly ember: MeshStandardMaterial;
+  private readonly smoke: Mesh<PlaneGeometry, ShaderMaterial>;
+  /** How strongly it should burn, and how strongly it does right now. */
+  private goal = 1;
+  strength = 1;
+  /** A brief rise on top of that. */
+  private surge = 0;
+  /** How far a gust has pushed the flame over, and how fast it is swinging. */
+  private lean = 0;
+  private swing = 0;
+  /** How low the gust has pressed it. */
+  private duck = 0;
+  private last = 0;
+  private outSince = 0;
 
   constructor() {
     super();
@@ -113,7 +129,8 @@ export class Candle extends Group {
     this.add(new Mesh(pool, wax));
 
     const wick = new TubeGeometry(new CatmullRomCurve3([[0, HEIGHT - 0.25, 0], [0.01, HEIGHT + 0.08, 0.01], [0.06, HEIGHT + 0.28, 0.02]].map((v) => new Vector3(...v))), 10, 0.035, 6);
-    this.add(new Mesh(wick, new MeshStandardMaterial({ color: '#1a100a', roughness: 1, emissive: '#ff5a14', emissiveIntensity: 0.35 })));
+    this.ember = new MeshStandardMaterial({ color: '#1a100a', roughness: 1, emissive: '#ff5a14', emissiveIntensity: 0.35 });
+    this.add(new Mesh(wick, this.ember));
 
     this.flame = new Mesh(new PlaneGeometry(1, 1).translate(0, 0.5, 0), new ShaderMaterial({
       uniforms: { time: { value: 0 } },
@@ -165,22 +182,99 @@ export class Candle extends Group {
     this.light.shadow.bias = -0.0004;
     this.light.shadow.normalBias = 0.012;
     this.light.shadow.radius = 4;
-    this.add(this.flame, this.glow, this.light);
+
+    // A thread of smoke that climbs from the wick, then curls and spreads.
+    this.smoke = new Mesh(new PlaneGeometry(4.4, 9).translate(0, 4.5, 0), new ShaderMaterial({
+      uniforms: { age: { value: 0 } },
+      transparent: true,
+      depthWrite: false,
+      vertexShader: 'varying vec2 at; void main() { at = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+      fragmentShader: `
+        varying vec2 at;
+        uniform float age;
+        void main() {
+          float y = at.y;
+          float x = (at.x - 0.5) * 4.4;
+          float curl = smoothstep(0.12, 0.9, y);
+          float path = (sin(y * 9.0 - age * 2.1) * 0.34 + sin(y * 17.0 - age * 3.3 + 1.0) * 0.13) * curl;
+          float twist = path + sin(y * 12.0 - age * 2.6 + 2.0) * 0.3 * curl;
+          float width = mix(0.045, 0.34, curl);
+          float strand = exp(-pow((x - path) / width, 2.0)) + 0.6 * exp(-pow((x - twist) / (width * 0.6), 2.0));
+          // It rises from the wick, thins out with height, and dies down over some seconds.
+          float reach = smoothstep(age * 0.42, age * 0.42 - 0.18, y);
+          float fade = reach * smoothstep(0.0, 0.03, y) * pow(1.0 - y, 1.3) * exp(-max(age - 2.5, 0.0) * 0.28);
+          gl_FragColor = vec4(vec3(0.62, 0.58, 0.55), clamp(strand * fade * 0.5, 0.0, 0.6));
+          #include <colorspace_fragment>
+        }`,
+    }));
+    this.smoke.position.set(0.06, HEIGHT + 0.25, 0.02);
+    this.smoke.visible = false;
+    this.add(this.flame, this.glow, this.light, this.smoke);
   }
 
-  /** Flicker, and turn the flat flame towards the viewer. `seconds` stays at zero for people who prefer less motion. */
-  burn(seconds: number, camera: Camera): void {
+  /** Burn as usual, burn tall for the winner, or go out. */
+  set(state: 'burning' | 'triumph' | 'out'): void {
+    this.goal = state === 'out' ? 0 : state === 'triumph' ? TRIUMPH : 1;
+    if (state === 'triumph') this.surge = 0.5;
+  }
+
+  /** The flame rises for a moment. */
+  rise(): void {
+    this.surge = 0.55;
+  }
+
+  /** Something fell nearby. The flame ducks, swings and steadies itself. */
+  gust(force: number): void {
+    this.swing += force * 9;
+    this.duck = Math.max(this.duck, force);
+  }
+
+  /** Still settling, so its shadows need redrawing. */
+  get restless(): boolean {
+    return Math.abs(this.strength - this.goal) > 0.01 || this.surge > 0.02 || this.duck > 0.02 || Math.abs(this.lean) + Math.abs(this.swing) * 0.1 > 0.01;
+  }
+
+  /** Flicker, and turn the flat flame towards the viewer. `calm` keeps it still for people who prefer less motion. */
+  burn(seconds: number, camera: Camera, calm: boolean): void {
+    const step = Math.min(0.05, Math.max(0, seconds - this.last));
+    this.last = seconds;
+    if (calm) {
+      this.strength = this.goal;
+      this.surge = this.lean = this.swing = this.duck = 0;
+      seconds = 0;
+    } else {
+      // A flame dies faster than it grows.
+      const want = this.goal + this.surge;
+      this.strength += (want - this.strength) * (1 - Math.exp(-step / (want < this.strength ? 0.07 : 0.16)));
+      this.surge *= Math.exp(-step * 2.6);
+      this.duck *= Math.exp(-step * 3.4);
+      this.swing += (-this.lean * 260 - this.swing * 5) * step;
+      this.lean += this.swing * step;
+    }
     const w = waver(seconds);
+    const lit = Math.max(0, this.strength) * (1 - this.duck * 0.55);
+    this.light.intensity = LIGHT * (1 + w * 0.055) * lit;
+    this.light.position.x = Math.sin(seconds * 1.7) * 0.05 + this.lean * 1.3;
+    this.light.position.y = HEIGHT + 1.35 * Math.min(1.5, 0.35 + lit * 0.65);
+    this.glow.material.opacity = (0.9 + w * 0.1) * Math.min(1.3, lit);
+    this.glow.scale.setScalar(0.7 + 0.3 * lit);
     this.flame.material.uniforms.time.value = seconds;
-    this.light.intensity = LIGHT * (1 + w * 0.055);
-    this.light.position.x = Math.sin(seconds * 1.7) * 0.05;
-    this.glow.material.opacity = 0.9 + w * 0.1;
     this.flame.quaternion.copy(camera.quaternion);
+    this.flame.rotateZ(-this.lean);
     this.glow.quaternion.copy(camera.quaternion);
     // Seen from above a flame looks shorter, but never flat.
     const level = Math.sqrt(Math.max(0, 1 - camera.getWorldDirection(new Vector3()).y ** 2));
-    this.flame.scale.set(0.8, 2.15 * (0.6 + 0.4 * level), 1);
-    this.wax.uniforms.power.value = 1 + w * 0.05;
+    this.flame.scale.set(0.8 * Math.min(1.1, lit ** 0.35), 2.15 * (0.6 + 0.4 * level) * lit, 1);
+    this.flame.visible = lit > 0.04;
+    this.wax.uniforms.power.value = 0.1 + (0.9 + w * 0.05) * Math.min(1.15, lit);
     this.wax.uniforms.size.value = this.scale.x;
+
+    const out = this.goal === 0 && lit < 0.1;
+    this.outSince = out ? this.outSince || this.last : 0;
+    const age = this.last - this.outSince;
+    this.ember.emissiveIntensity = out ? 2.6 * Math.exp(-age * 0.5) : 0.35;
+    this.smoke.visible = out && !calm && age < 14;
+    this.smoke.material.uniforms.age.value = age;
+    this.smoke.quaternion.copy(camera.quaternion);
   }
 }

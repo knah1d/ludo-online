@@ -73,6 +73,7 @@ function show(screen: Screen): void {
     result.close();
     confirmBox.close();
     table.highlight([], false);
+    table.relight();
     table.setSeat(0);
     table.snap(newGame(0).pawns, 0);
     stopCountdown();
@@ -155,7 +156,7 @@ function describe(ev: GameEvent): string {
     case 'void': return `Third six in a row. ${mine ? 'Your' : `${who}’s`} turn is over`;
     case 'stuck': return `${who} can’t move`;
     case 'move':
-      if (ev.captured !== null) return `${who} captured a pawn`;
+      if (ev.captured !== null) return mine ? `You captured ${nameOf(other(mySeat))}’s pawn` : `${who} captured your pawn`;
       return ev.to === HOME ? `${who} brought a pawn home` : '';
     case 'win': return '';
   }
@@ -163,6 +164,7 @@ function describe(ev: GameEvent): string {
 
 async function perform(ev: GameEvent): Promise<void> {
   if (ev.e === 'start') {
+    table.relight();
     table.snap(newGame(0).pawns, ev.seat);
     play('home');
     say(describe(ev));
@@ -174,10 +176,44 @@ async function perform(ev: GameEvent): Promise<void> {
     await table.roll(ev.seat, ev.die);
   }
   const text = describe(ev);
+  if (ev.e === 'move') {
+    // Not a word before it happens on the board.
+    struck = () => {
+      say(text);
+      buzz(ev.seat === mySeat ? 40 : [80, 50, 200]);
+    };
+    await table.move(ev);
+  }
   if (text) say(text);
-  if (ev.e === 'move') await table.move(ev);
   if (ev.e === 'void' || ev.e === 'stuck') await new Promise((r) => setTimeout(r, document.hidden ? 0 : 800));
-  if (ev.e === 'win') play(ev.seat === mySeat ? 'win' : 'lose');
+  if (ev.e === 'win' && playedOut(latest!.game!)) {
+    say('');
+    drawPlates(latest!);
+    await table.finale(ev.seat, ev.seat === mySeat);
+  }
+}
+
+/** Called when a pawn is knocked over. */
+let struck = () => {};
+/** Won on the board, and not because the other player left. */
+const playedOut = (game: Game) => game.winner !== null && game.pawns[game.winner].every((p) => p === HOME);
+
+/** Sounds and vibrations for what is happening on the table. */
+function beat(kind: Parameters<Table['onBeat']>[0], force: number): void {
+  switch (kind) {
+    case 'capture':
+      struck();
+      return play('capture', force);
+    case 'triumph':
+      buzz([60, 60, 60, 60, 220]);
+      return play('win');
+    case 'out':
+      buzz(120);
+      play('blow');
+      return void setTimeout(play, 900, 'lose');
+    case 'relit': return play('match');
+    default: return play(kind, force);
+  }
 }
 
 async function drain(): Promise<void> {
@@ -230,7 +266,10 @@ async function settle(update: Update): Promise<void> {
   table.highlight(routes, canRoll);
   drawPawnKeys(routes);
   if (moves.length) say(`You rolled ${game.die}. ${routes.some((r) => r.captures) ? 'You can capture' : 'Pick a pawn'}`);
-  if (game.phase === 'over') showResult(update);
+  if (game.phase === 'over') {
+    if (playedOut(game)) void table.finale(game.winner!, game.winner === mySeat); // after a refresh
+    showResult(update);
+  }
 }
 
 /** No input while pieces are moving. */
@@ -300,7 +339,8 @@ function showResult({ game, players }: Update): void {
   const won = game!.winner === mySeat;
   const foe = players[other(mySeat)];
   const me = players[mySeat]!;
-  $('result-title').textContent = won ? 'You win!' : `${foe?.name ?? 'Your friend'} wins`;
+  const score = playedOut(game!) ? `, 4 – ${game!.pawns[other(game!.winner!)].filter((p) => p === HOME).length}` : '';
+  $('result-title').textContent = `${won ? 'You win' : `${foe?.name ?? 'Your friend'} wins`}${score}`;
   $('result-note').textContent = !foe
     ? 'Your friend left the room.'
     : me.ready ? `Waiting for ${foe.name} to play again.`
@@ -605,7 +645,7 @@ addEventListener('keydown', (ev) => {
   if (controlOn() && !typing && !confirmBox.open && /^[1-6]$/.test(ev.key)) roll(Number(ev.key));
 });
 table.onPawn = choose;
-table.onBeat = play;
+table.onBeat = beat;
 table.onView = placePawnKeys;
 
 const drawMute = () => {

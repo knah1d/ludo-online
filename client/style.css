@@ -108,7 +108,7 @@ button:disabled { cursor: default; opacity: .5; }
 #game button { pointer-events: auto; }
 [data-seat='0'] { --seat: #e2474a; }
 [data-seat='1'] { --seat: #f2b530; }
-.plate { position: absolute; display: flex; align-items: center; gap: 12px; max-width: 224px; padding-bottom: 9px; color: var(--soft); text-shadow: 0 1px 6px var(--night); }
+.plate { position: absolute; display: flex; align-items: center; gap: 12px; max-width: 224px; padding-bottom: 9px; color: var(--soft); text-shadow: 0 1px 2px var(--night), 0 0 8px var(--night), 0 0 16px var(--night); }
 .plate.turn { color: var(--glow); }
 .plate div { min-width: 0; }
 .foe { right: 16px; top: 12px; flex-direction: row-reverse; text-align: right; }
@@ -136,7 +136,7 @@ button:disabled { cursor: default; opacity: .5; }
 
 /* The die on the board is the button. This one lies over it unseen, for keyboards and screen readers. */
 #game #roll { position: absolute; width: 96px; height: 96px; margin: -48px; color: transparent; opacity: 1; border-radius: 50%; pointer-events: none; }
-#say { position: absolute; right: 16px; bottom: 20px; max-width: 224px; font-size: 20px; line-height: 1.25; text-align: right; text-wrap: balance; text-shadow: 0 1px 6px var(--night); }
+#say { position: absolute; right: 16px; bottom: 20px; max-width: 224px; font-size: 20px; line-height: 1.25; text-align: right; text-wrap: balance; text-shadow: 0 1px 2px var(--night), 0 0 8px var(--night), 0 0 16px var(--night); }
 #pawn-keys button { position: absolute; width: 44px; height: 44px; min-height: 0; padding: 0; margin: -22px; border-radius: 50%; pointer-events: none; }
 
 /* Dice control: six ivory dice. */
@@ -208,7 +208,10 @@ dialog { border: 0; margin: auto; width: min(360px, calc(100vw - 32px)); padding
 dialog .main { flex: 1 0 auto; }
 dialog[open] { display: grid; gap: 14px; }
 dialog::backdrop { background: rgb(6 3 1 / .55); }
-#result { position: fixed; inset: 0; z-index: 2; height: fit-content; margin-bottom: 8vh; }
+/* Low, so the winning pawns stay in view. */
+#result { position: fixed; inset: 0; z-index: 2; height: fit-content; margin-bottom: 84px; }
+@media (orientation: landscape) { #result { margin-right: 32px; } }
+@media (orientation: landscape) and (min-height: 701px) { .chatting #result { margin-right: 262px; } }
 
 .unsupported { position: fixed; inset: 0; display: grid; place-content: center; padding: 32px; text-align: center; }
 
@@ -264,4 +267,5 @@ dialog::backdrop { background: rgb(6 3 1 / .55); }
   #picker { right: 12px; bottom: 82px; width: 146px; gap: 6px; }
   #picker button { height: 44px; }
   #bubble { top: 72px; max-width: 168px; }
+  #result { width: 280px; padding: 18px; margin: auto 12px 12px auto; }
 }

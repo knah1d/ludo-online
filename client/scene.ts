@@ -1,12 +1,12 @@
 import {
-  BackSide, BoxGeometry, CircleGeometry, Color, ExtrudeGeometry, Group, HemisphereLight, LatheGeometry, Mesh, MeshBasicMaterial, MeshPhysicalMaterial,
+  BackSide, BoxGeometry, CircleGeometry, Color, ExtrudeGeometry, Fog, Group, HemisphereLight, LatheGeometry, Mesh, MeshBasicMaterial, MeshPhysicalMaterial,
   MeshStandardMaterial, NeutralToneMapping, PCFShadowMap, PerspectiveCamera, PlaneGeometry, PMREMGenerator, Quaternion, RepeatWrapping,
   RingGeometry, Scene, Shape, SphereGeometry, SRGBColorSpace, TextureLoader, Vector2, Vector3, WebGLRenderer,
   type BufferGeometry, type Texture,
 } from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { HOME, newGame, other, YARD, type GameEvent, type Seat } from '../shared/rules.ts';
+import { HOME, LAST_TRACK, newGame, other, YARD, type GameEvent, type Seat } from '../shared/rules.ts';
 import frameColour from './assets/frame.webp';
 import frameNormal from './assets/frame-normal.webp';
 import tableColour from './assets/table.webp';
@@ -24,7 +24,7 @@ export type View = 'menu' | 'match';
 type Pawns = [number[], number[]];
 type Move = Extract<GameEvent, { e: 'move' }>;
 /** Everything that decides what the camera sees. */
-interface Pose { tilt: number; turn: number; distance: number; dx: number; dy: number; candle: Vector3; size: number }
+interface Pose { look: Vector3; tilt: number; turn: number; distance: number; dx: number; dy: number; candle: Vector3; size: number }
 
 const PAWN_COLOURS: Record<Seat, string> = { 0: '#b5171d', 1: '#f7c02a' };
 const MARK = '#2b150b';
@@ -32,6 +32,9 @@ const TABLE_Y = -0.62;
 /** Half the width of the board with its frame. */
 const EDGE = 8.27;
 const UP = new Vector3(0, 1, 0);
+const WARM = new Color('#ffc692');
+/** Corners of the framed board. */
+const CORNERS = [-EDGE, EDGE].flatMap((x) => [-EDGE, EDGE].flatMap((z) => [0.3, -0.6].map((y) => new Vector3(x, y, z))));
 /** How long a pawn takes over one square, and over the way out of the yard. */
 const HOP_MS = 190;
 const EXIT_MS = 430;
@@ -39,7 +42,15 @@ const PICK_UP_MS = 260;
 /** A knocked pawn topples, rocks, lies there for a moment, and is put back in its yard. */
 const FALL_MS = 260;
 const ROCK_MS = 130;
-const LIE_MS = 330;
+const LIE_MS = 260;
+/** A pawn that had come far rolls on for up to this long, and the blow itself is stretched by up to this much. */
+const ROLL_MS = 420;
+const SLOW_MS = 340;
+/** The stretch of a capture that is slowed down. */
+const BLOW_MS = 150;
+/** How long the last scene runs before the result is shown, and when the candle flares or goes out. */
+const FINALE_MS = 3000;
+const VERDICT_MS = 500;
 const RETURN_MS = 600;
 /** A pawn's foot is wider than its head, so on its side it leans past flat. */
 const FOOT = 0.385;
@@ -59,7 +70,7 @@ export class Table {
   onPawn: (pawn: number) => void = () => {};
   onDie: () => void = () => {};
   /** Called whenever something touches the board, and how hard (0 to 1), so sounds match what is on screen. */
-  onBeat: (beat: 'tap' | 'fall' | 'home' | 'knock', force: number) => void = () => {};
+  onBeat: (beat: 'tap' | 'fall' | 'capture' | 'home' | 'knock' | 'triumph' | 'out' | 'relit', force: number) => void = () => {};
   /** Called after the camera moves, so page elements can follow the pawns. */
   onView: () => void = () => {};
 
@@ -67,6 +78,9 @@ export class Table {
   private readonly scene = new Scene();
   private readonly camera = new PerspectiveCamera(30, 1, 1, 200);
   private readonly candle = new Candle();
+  private readonly walls = new HemisphereLight('#ffc692', '#6a3c20', 0.42);
+  /** The far end of the table is lost in the dark. */
+  private readonly dark = new Fog('#0a0503');
   private readonly board = new Group();
   private readonly pawns: [Group[], Group[]] = [[], []];
   /** Soft shadows that stay on the board while their piece is in the air. */
@@ -82,6 +96,12 @@ export class Table {
   private view: View = 'menu';
   private insets: Insets = { top: 0, right: 0, bottom: 0, left: 0 };
   private pose: Pose | null = null;
+  /** Leaning in towards a capture: k runs from 0 (not at all) to 1. */
+  private closeUp = { spot: new Vector3(), k: 0 };
+  private leaned = 0;
+  /** Whose victory is being shown. */
+  private winner: Seat | null = null;
+  private won = false;
   private poseMove: { from: Pose; to: Pose; start: number; ms: number } | null = null;
   private state: Pawns = newGame(0).pawns;
   private seat: Seat = 0;
@@ -103,6 +123,7 @@ export class Table {
     this.renderer.shadowMap.type = PCFShadowMap;
     this.renderer.shadowMap.autoUpdate = false; // only when a piece moves
     this.scene.background = new Color('#0a0503');
+    this.scene.fog = this.dark;
 
     this.lightRoom();
     this.scene.add(this.board, this.candle);
@@ -172,7 +193,10 @@ export class Table {
     this.die.position.copy(at(TRAY[0], DIE / 2));
     this.die.quaternion.setFromUnitVectors(NORMALS[FACES.indexOf(6)], UP);
 
-    canvas.addEventListener('click', (ev) => this.pick(ev.clientX, ev.clientY)?.());
+    canvas.addEventListener('click', (ev) => {
+      if (this.winner !== null) this.finishTweens(); // skip to the result
+      else this.pick(ev.clientX, ev.clientY)?.();
+    });
     canvas.addEventListener('pointermove', (ev) => { canvas.style.cursor = this.pick(ev.clientX, ev.clientY) ? 'pointer' : ''; });
     addEventListener('resize', () => this.resize());
     // Animation frames stop in a hidden tab. Finish at once so the match can't fall behind.
@@ -187,7 +211,7 @@ export class Table {
 
   /** The candle is the only lamp. What little else there is stands for its light coming back off the walls. */
   private lightRoom(): void {
-    this.scene.add(new HemisphereLight('#ffc692', '#6a3c20', 0.42));
+    this.scene.add(this.walls);
     const room = new Scene();
     room.add(new Mesh(new SphereGeometry(40, 24, 16), new MeshBasicMaterial({ color: '#170a04', side: BackSide })));
     const flame = new Mesh(new SphereGeometry(1.6, 16, 12), new MeshBasicMaterial({ color: new Color(26, 17, 9) }));
@@ -349,13 +373,26 @@ export class Table {
     const ways = stops.slice(1).map((to, i) => to.clone().sub(stops[i]).normalize());
 
     this.state[ev.seat][ev.pawn] = ev.to;
-    // The other pawn is struck just before this one lands on its square.
+    // The other pawn is struck just before this one lands on its square. The further it had come, the more is made of it.
     const struck = walk - hop * 0.5;
-    const topple = ev.captured === null ? null : this.topple(other(ev.seat), ev.captured, pawn, ways[hops - 1]);
-    const total = Math.max(walk + 170, topple ? struck + topple.ms : 0);
+    const foe = other(ev.seat);
+    const stake = ev.captured === null ? 0 : Math.max(0, this.state[foe][ev.captured]) / LAST_TRACK;
+    const topple = ev.captured === null ? null : this.topple(foe, ev.captured, pawn, ways[hops - 1], stake);
+    const drama = topple !== null && !this.calm.matches;
+    const extra = drama ? SLOW_MS * stake : 0;
+    const slowFrom = struck - 40;
+    /** Time on the board, which runs slower around the blow. */
+    const story = (ms: number) => (ms < slowFrom ? ms
+      : ms < slowFrom + BLOW_MS + extra ? slowFrom + ((ms - slowFrom) * BLOW_MS) / (BLOW_MS + extra) : ms - extra);
+    const total = Math.max(walk + 170, topple ? struck + topple.ms : 0) + extra;
+    const leanFrom = Math.max(0, struck - hop * 2);
+    const leanBack = total - RETURN_MS - 60;
+    if (drama) this.closeUp.spot = this.board.localToWorld(stops[hops].clone());
     let tapped = 0;
+    let hit = false;
     await this.tween(total, (t) => {
-      const ms = t * total;
+      const real = t * total;
+      const ms = story(real);
       const i = Math.min(hops - 1, Math.floor(ms / hop));
       const k = part(ms, i * hop, hop);
       // Quick between the squares, slower over each one.
@@ -367,51 +404,96 @@ export class Table {
       const lean = ms < walk ? Math.sin(k * Math.PI) * 0.26 : Math.sin(rock * Math.PI * 3) * 0.05 * (1 - rock) ** 2;
       pawn.quaternion.copy(leaning(ways[i], lean));
       topple?.step(ms - struck);
+      if (drama) {
+        const near = glide(part(real, leanFrom, Math.max(360, struck - leanFrom))) - glide(part(real, leanBack, RETURN_MS));
+        this.closeUp.k = near * (0.3 + 0.7 * stake);
+        if (!hit && ms >= struck && t < 1) this.candle.gust(0.35 + 0.65 * stake);
+        hit ||= ms >= struck;
+      }
       while (tapped < hops && ms >= (tapped + 1) * hop) this.onBeat('tap', ++tapped === hops ? 0.9 : 0.5);
     });
-    if (ev.to === HOME) this.onBeat('home', 1);
+    if (ev.to === HOME) {
+      this.onBeat('home', 1);
+      this.candle.rise();
+    }
     await this.settle();
   }
 
+  /** The last pawn is home. Go down beside the four of them, and let this player's candle flare up or go out. */
+  async finale(winner: Seat, won: boolean): Promise<void> {
+    if (this.winner !== null) return;
+    this.winner = winner;
+    this.won = won;
+    this.aim(2100);
+    let told = false;
+    await this.tween(FINALE_MS, (t) => {
+      if (told || t * FINALE_MS < VERDICT_MS) return;
+      told = true;
+      this.candle.set(won ? 'triumph' : 'out');
+      this.onBeat(won ? 'triumph' : 'out', 1);
+    });
+  }
+
+  /** Back to an ordinary evening, for the next match or the menu. */
+  relight(): void {
+    if (this.winner === null) return;
+    this.finishTweens();
+    this.winner = null;
+    if (this.candle.strength < 0.5) this.onBeat('relit', 1);
+    this.candle.set('burning');
+    this.aim(1200);
+  }
+
   /** Knock a pawn over in the direction it was hit, then put it back in its yard. */
-  private topple(seat: Seat, index: number, striker: Group, push: Vector3): { ms: number; step(ms: number): void } {
+  private topple(seat: Seat, index: number, striker: Group, push: Vector3, stake: number): { ms: number; step(ms: number): void } {
     const pawn = this.pawns[seat][index];
     const size = pawn.scale.x;
     const start = pawn.position.clone().setY(0);
     const yard = at(spotOf(seat, index, YARD));
     this.state[seat][index] = YARD;
 
-    // Fall where there is room: clear of the other pieces and inside the frame.
-    const others = [...this.pawns[0], ...this.pawns[1]].filter((p) => p !== pawn && p !== striker);
-    const room = (way: Vector3) => Math.min(...[1, 1.6, 2.2].map((far) => {
-      const spot = start.clone().addScaledVector(way, far);
-      const gaps = others.map((p) => Math.hypot(p.position.x - spot.x, p.position.z - spot.z) - 0.7);
-      const die = Math.hypot(this.die.position.x - spot.x, this.die.position.z - spot.z) - 1.1;
-      return Math.min(...gaps, die, 7.2 - Math.max(Math.abs(spot.x), Math.abs(spot.z)));
-    }));
-    const ways = [0, 0.5, -0.5, 1, -1, 1.5, -1.5].map((a) => push.clone().applyAxisAngle(UP, a));
-    const way = ways.find((w) => room(w) > 0) ?? ways.reduce((a, b) => (room(b) > room(a) ? b : a));
-
-    // It tips over the edge of its foot while being shoved along.
-    const pose = (ms: number) => {
+    // It tips over the edge of its foot while being shoved along. A pawn is a cone, so on its side it rolls in a curve around its head.
+    const down = FALL_MS + ROCK_MS;
+    const rolling = ROLL_MS * stake;
+    const pose = (ms: number, way: Vector3, roll: number) => {
       const t = part(ms, 0, FALL_MS);
       const angle = FLAT * (0.35 * t + 0.65 * t * t) - Math.sin(part(ms, FALL_MS, ROCK_MS) * Math.PI) * 0.13;
       const turn = leaning(way, angle);
       const edge = way.clone().multiplyScalar(FOOT * size);
-      return { at: start.clone().addScaledVector(way, 0.5 * ease(part(ms, 0, 300))).add(edge).sub(edge.clone().applyQuaternion(turn)), turn };
+      const spot = start.clone().addScaledVector(way, (0.5 + 0.4 * stake) * ease(part(ms, 0, 300 + 150 * stake))).add(edge);
+      const pivot = spot.clone().addScaledVector(way, 2.4 * size);
+      const swung = new Quaternion().setFromAxisAngle(UP, roll * stake * ease(part(ms, FALL_MS, ROCK_MS + rolling)));
+      return {
+        at: spot.sub(edge.applyQuaternion(turn)).sub(pivot).applyQuaternion(swung).add(pivot),
+        turn: turn.premultiply(swung),
+      };
     };
-    const lying = FALL_MS + ROCK_MS + LIE_MS;
-    const fallen = pose(lying);
+    // Fall where there is room: clear of the other pieces and inside the frame.
+    const others = [...this.pawns[0], ...this.pawns[1]].filter((p) => p !== pawn && p !== striker);
+    const room = ([way, roll]: [Vector3, number]) => Math.min(...[down - 60, down + rolling].flatMap((ms) => {
+      const { at: foot, turn } = pose(ms, way, roll);
+      return [0.1, 0.6, 1.2].map((h) => {
+        const spot = new Vector3(0, h * size, 0).applyQuaternion(turn).add(foot);
+        const gaps = others.map((p) => Math.hypot(p.position.x - spot.x, p.position.z - spot.z) - 0.7);
+        const die = Math.hypot(this.die.position.x - spot.x, this.die.position.z - spot.z) - 1.1;
+        return Math.min(...gaps, die, 7.2 - Math.max(Math.abs(spot.x), Math.abs(spot.z)));
+      });
+    }));
+    const falls = [0, 0.5, -0.5, 1, -1, 1.5, -1.5].flatMap((a) => [0.5, -0.5].map((roll): [Vector3, number] => [push.clone().applyAxisAngle(UP, a), roll]));
+    const [way, roll] = falls.find((f) => room(f) > 0) ?? falls.reduce((a, b) => (room(b) > room(a) ? b : a));
+
+    const lying = down + rolling + LIE_MS;
+    const fallen = pose(lying, way, roll);
     const beats = [
-      { ms: 0, beat: 'tap', force: 0.7 }, { ms: FALL_MS, beat: 'fall', force: 1 },
-      { ms: FALL_MS + ROCK_MS, beat: 'fall', force: 0.35 }, { ms: lying + RETURN_MS, beat: 'tap', force: 0.6 },
+      { ms: 0, beat: 'capture', force: 0.3 + 0.7 * stake }, { ms: FALL_MS, beat: 'fall', force: 1 },
+      { ms: down, beat: 'fall', force: 0.35 }, { ms: lying + RETURN_MS, beat: 'tap', force: 0.6 },
     ] as const;
     let played = 0;
     return {
       ms: lying + RETURN_MS + 60,
       step: (ms) => {
         if (ms < lying) {
-          const { at: spot, turn } = pose(ms);
+          const { at: spot, turn } = pose(ms, way, roll);
           pawn.position.copy(spot);
           pawn.quaternion.copy(turn);
         } else {
@@ -488,7 +570,7 @@ export class Table {
 
   /** Move the camera to where it should be for this view and the free part of the screen. */
   private aim(ms: number): void {
-    const to = this.fitPose();
+    const to = this.winner === null || this.calm.matches ? this.fitPose() : this.finalePose(this.winner);
     if (!this.pose || !ms || this.calm.matches || document.hidden) {
       this.poseMove = null;
       this.apply(to);
@@ -515,7 +597,7 @@ export class Table {
     let best: Pose | null = null;
     let area = 0;
     for (const tilt of tilts) {
-      const at: Pose = { tilt, turn, distance: 0, dx: 0, dy: 0, candle, size };
+      const at: Pose = { look: new Vector3(), tilt, turn, distance: 0, dx: 0, dy: 0, candle, size };
       let [near, far] = [14, 190];
       for (let i = 0; i < 22; i++) {
         at.distance = (near + far) / 2;
@@ -535,6 +617,39 @@ export class Table {
     this.standCandle(best!, menu, portrait);
     if (this.pose) this.apply(this.pose);
     return best!;
+  }
+
+  /** Low beside the winner's four pawns, looking past them at the candle, in the part of the screen the result leaves free. */
+  private finalePose(winner: Seat): Pose {
+    const pose = this.fitPose();
+    const [w, h] = [innerWidth, innerHeight];
+    const { insets } = this;
+    const portrait = h > w;
+    const chatting = portrait && insets.bottom > 250;
+    const free = portrait
+      ? { x0: 24, x1: w - 24, y0: chatting ? 190 : 64, y1: h - (chatting ? insets.bottom : 290) }
+      : { x0: insets.left > 260 ? insets.left : 30, x1: w - (h <= 480 ? 320 : 420), y0: 20, y1: h - (h <= 480 ? 40 : 90) };
+
+    const pawns = [0, 1, 2, 3].map((i) => this.board.localToWorld(at(spotOf(winner, i, HOME))));
+    const look = pawns.reduce((a, b) => a.add(b), new Vector3()).divideScalar(4).setY(0.5);
+    const turn = Math.atan2(look.x - pose.candle.x, look.z - pose.candle.z) * (portrait ? 0.93 : 0.8);
+    // The smoke of a dead candle needs more room above it than a flame.
+    const top = pose.candle.clone();
+    top.y += CANDLE_TOP * pose.size + (this.won ? 0.6 : 2.4);
+    const points = [top, ...pawns, ...pawns.map((p) => p.clone().setY(0.9))];
+    const end: Pose = { ...pose, look, turn, tilt: 0.27, dx: 0, dy: 0 };
+    let [near, far] = [8, 90];
+    let box = this.outline(end, points);
+    for (let i = 0; i < 18; i++) {
+      end.distance = (near + far) / 2;
+      box = this.outline(end, points);
+      if (box.x1 - box.x0 > free.x1 - free.x0 || box.y1 - box.y0 > free.y1 - free.y0) near = end.distance;
+      else far = end.distance;
+    }
+    end.dx = (free.x0 + free.x1 - box.x0 - box.x1) / 2;
+    end.dy = (free.y0 + free.y1 - box.y0 - box.y1) / 2;
+    if (this.pose) this.apply(this.pose);
+    return end;
   }
 
   /** Behind the board, or beside it on a wide screen: the tallest candle whose flame is clear of the buttons and screen edges. */
@@ -566,31 +681,30 @@ export class Table {
     pose.candle = new Vector3(x, TABLE_Y, -8.6);
   }
 
-  /** Screen rectangle the framed board would fill from this pose. */
-  private outline(pose: Pose): { x0: number; x1: number; y0: number; y1: number } {
+  /** Screen rectangle these points would fill from this pose. */
+  private outline(pose: Pose, points = CORNERS): { x0: number; x1: number; y0: number; y1: number } {
     this.place({ ...pose, dx: 0, dy: 0 });
-    const xs: number[] = [];
-    const ys: number[] = [];
-    for (const x of [-EDGE, EDGE]) for (const z of [-EDGE, EDGE]) for (const y of [0.3, -0.6]) {
-      const v = new Vector3(x, y, z).project(this.camera);
-      xs.push(((v.x + 1) / 2) * innerWidth);
-      ys.push(((1 - v.y) / 2) * innerHeight);
-    }
+    const seen = points.map((p) => p.clone().project(this.camera));
+    const xs = seen.map((v) => ((v.x + 1) / 2) * innerWidth);
+    const ys = seen.map((v) => ((1 - v.y) / 2) * innerHeight);
     return { x0: Math.min(...xs), x1: Math.max(...xs), y0: Math.min(...ys), y1: Math.max(...ys) };
   }
 
-  private place({ tilt, turn, distance, dx, dy }: Pose): void {
+  private place({ look, tilt, turn, distance, dx, dy }: Pose): void {
     const flat = Math.cos(tilt) * distance;
     this.camera.aspect = innerWidth / innerHeight;
-    this.camera.position.set(Math.sin(turn) * flat, Math.sin(tilt) * distance, Math.cos(turn) * flat);
-    this.camera.lookAt(0, 0, 0);
+    this.camera.position.set(Math.sin(turn) * flat, Math.sin(tilt) * distance, Math.cos(turn) * flat).add(look);
+    this.camera.lookAt(look);
     this.camera.setViewOffset(innerWidth, innerHeight, -dx, -dy, innerWidth, innerHeight);
     this.camera.updateMatrixWorld();
   }
 
   private apply(pose: Pose): void {
     this.pose = pose;
-    this.place(pose);
+    const { spot, k } = this.closeUp;
+    this.place(k ? { ...pose, look: pose.look.clone().lerp(spot, k * 0.6), distance: pose.distance * (1 - k * 0.32), tilt: pose.tilt - k * 0.12 } : pose);
+    this.dark.near = pose.distance + 14;
+    this.dark.far = pose.distance + 48;
     if (!this.candle.position.equals(pose.candle) || this.candle.scale.x !== pose.size) {
       this.candle.position.copy(pose.candle);
       this.candle.scale.setScalar(pose.size);
@@ -600,14 +714,18 @@ export class Table {
   }
 
   private stepCamera(now: number): void {
-    if (!this.poseMove) return;
+    if (!this.poseMove) {
+      if (this.pose && this.closeUp.k !== this.leaned) this.apply(this.pose);
+      this.leaned = this.closeUp.k;
+      return;
+    }
     const { from, to, start, ms } = this.poseMove;
     const t = Math.min(1, Math.max(0, (now - start) / ms));
     const k = glide(t);
     const mix = (a: number, b: number) => a + (b - a) * k;
     if (t === 1) this.poseMove = null;
     this.apply(t === 1 ? to : {
-      tilt: mix(from.tilt, to.tilt), turn: mix(from.turn, to.turn), distance: mix(from.distance, to.distance),
+      look: from.look.clone().lerp(to.look, k), tilt: mix(from.tilt, to.tilt), turn: mix(from.turn, to.turn), distance: mix(from.distance, to.distance),
       dx: mix(from.dx, to.dx), dy: mix(from.dy, to.dy), candle: from.candle.clone().lerp(to.candle, k), size: mix(from.size, to.size),
     });
   }
@@ -637,7 +755,7 @@ export class Table {
   private readonly draw = (now: number): void => {
     this.frame = 0;
     const waiting = this.movable.length > 0 || this.dieRing.visible;
-    const busy = this.tweens.size > 0 || this.poseMove !== null || this.stale || (waiting && !this.calm.matches);
+    const busy = this.tweens.size > 0 || this.candle.restless || this.poseMove !== null || this.stale || (waiting && !this.calm.matches);
     if (busy || now - this.drawn >= IDLE_FRAME_MS - 4) {
       if (this.tweens.size || this.poseMove) this.pace(now - this.drawn);
       this.drawn = now;
@@ -665,7 +783,12 @@ export class Table {
       }
       if (busy) this.renderer.shadowMap.needsUpdate = true;
       this.stale = false;
-      this.candle.burn(this.calm.matches ? 0 : now / 1000, this.camera);
+      this.candle.burn(now / 1000, this.camera, this.calm.matches);
+      // With the candle out, only a little of the night is left to see by.
+      const lit = Math.min(1, this.candle.strength);
+      this.walls.color.set('#8d93a6').lerp(WARM, lit);
+      this.walls.intensity = 0.68 - 0.26 * lit + Math.max(0, this.candle.strength - 1) * 1.4;
+      this.scene.environmentIntensity = 0.12 + 0.88 * lit;
       this.renderer.render(this.scene, this.camera);
     }
     if (this.calm.matches && !this.tweens.size && !this.poseMove && !this.stale) return;
